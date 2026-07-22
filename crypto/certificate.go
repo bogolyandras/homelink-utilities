@@ -1,4 +1,4 @@
-package main
+package crypto
 
 import (
 	"crypto/ecdsa"
@@ -13,19 +13,7 @@ import (
 
 const Certificate = "CERTIFICATE"
 
-func readOrGenerateSelfSignedCertificate(certificatePath string, privateKey *ecdsa.PrivateKey) error {
-	_, err := readOrGenerateAndWriteFile(
-		certificatePath,
-		parseCertificate,
-		func() (*x509.Certificate, error) {
-			return createSelfSignedCertificate(privateKey)
-		},
-		convertCertificateToBytes,
-	)
-	return err
-}
-
-func parseCertificate(contents []byte) (*x509.Certificate, error) {
+func ParseCertificate(contents []byte) (*x509.Certificate, error) {
 	block, _ := pem.Decode(contents)
 	if block == nil {
 		return nil, fmt.Errorf("failed to decode PEM block containing certificate")
@@ -43,7 +31,7 @@ func parseCertificate(contents []byte) (*x509.Certificate, error) {
 	return cert, nil
 }
 
-func createSelfSignedCertificate(privateKey *ecdsa.PrivateKey) (*x509.Certificate, error) {
+func CreateSelfSignedCertificate(privateKey *ecdsa.PrivateKey) (*x509.Certificate, error) {
 
 	// Create a certificate template
 	template := x509.Certificate{
@@ -72,7 +60,7 @@ func createSelfSignedCertificate(privateKey *ecdsa.PrivateKey) (*x509.Certificat
 	return cert, nil
 }
 
-func convertCertificateToBytes(cert *x509.Certificate) ([]byte, error) {
+func ConvertCertificateToBytes(cert *x509.Certificate) ([]byte, error) {
 	return pem.EncodeToMemory(&pem.Block{
 		Type:  Certificate,
 		Bytes: cert.Raw,

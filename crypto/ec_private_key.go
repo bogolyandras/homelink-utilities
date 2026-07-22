@@ -1,4 +1,4 @@
-package main
+package crypto
 
 import (
 	"crypto/ecdsa"
@@ -11,21 +11,7 @@ import (
 
 const EcPrivateKey = "EC PRIVATE KEY"
 
-func readOrGeneratePrivateKey(keyPath string) (*ecdsa.PrivateKey, error) {
-	key, err := readOrGenerateAndWriteFile(
-		keyPath,
-		parseExistingPrivateKey,
-		generatePrivateKey,
-		convertPrivateKeyToBytes,
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	return key, nil
-}
-
-func parseExistingPrivateKey(pemData []byte) (*ecdsa.PrivateKey, error) {
+func ParseExistingPrivateKey(pemData []byte) (*ecdsa.PrivateKey, error) {
 	block, _ := pem.Decode(pemData)
 
 	if block == nil || block.Type != EcPrivateKey {
@@ -41,7 +27,7 @@ func parseExistingPrivateKey(pemData []byte) (*ecdsa.PrivateKey, error) {
 	return privateKey, nil
 }
 
-func generatePrivateKey() (*ecdsa.PrivateKey, error) {
+func GeneratePrivateKey() (*ecdsa.PrivateKey, error) {
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate private key: %w", err)
@@ -49,7 +35,7 @@ func generatePrivateKey() (*ecdsa.PrivateKey, error) {
 	return privateKey, nil
 }
 
-func convertPrivateKeyToBytes(privateKey *ecdsa.PrivateKey) ([]byte, error) {
+func ConvertPrivateKeyToBytes(privateKey *ecdsa.PrivateKey) ([]byte, error) {
 	// Marshal the private key to DER format
 	privateKeyBytes, err := x509.MarshalECPrivateKey(privateKey)
 	if err != nil {
