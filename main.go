@@ -35,8 +35,8 @@ func main() {
 
 	orderedIdentities := must(orderIdentities(cfg))
 
-	identityToPrivateKeyMap := make(map[string]*ecdsa.PrivateKey)
-	indentityToCertificateMap := make(map[string]*x509.Certificate)
+	privateKeyMap := make(map[string]*ecdsa.PrivateKey)
+	certificateMap := make(map[string]*x509.Certificate)
 
 	for _, identityKey := range orderedIdentities {
 		identity := cfg.Identities[identityKey]
@@ -46,14 +46,14 @@ func main() {
 			log.Fatal(err)
 		}
 
-		identityToPrivateKeyMap[identityKey] = key
+		privateKeyMap[identityKey] = key
 
 		certificate, err := createOrRetrieveCertificate(
 			identityKey,
 			identity,
 			systemStorage,
 			func(identityKey string) (*ecdsa.PrivateKey, bool) {
-				key, ok := identityToPrivateKeyMap[identityKey]
+				key, ok := privateKeyMap[identityKey]
 				return key, ok
 			})
 
@@ -61,7 +61,7 @@ func main() {
 			log.Fatal(err)
 		}
 
-		indentityToCertificateMap[identityKey] = certificate
+		certificateMap[identityKey] = certificate
 	}
 
 	for subject, subjectConfig := range cfg.Subjects {
