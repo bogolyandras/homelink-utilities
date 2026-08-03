@@ -21,12 +21,7 @@ certificate (`crypto/`), persisted through a `storage.Storage` interface
 - Errors are wrapped with `fmt.Errorf("...: %w", err)` and propagated, not
   logged inline, except in `main.go` where `must()` / `log.Fatal` are used
   for top-level failures.
-- Interfaces (`storage.Storage`, `dns.Storage`) are asserted against their
-  implementations with `var _ Storage = (*Impl)(nil)`.
-- New storage backends should implement `storage.Storage` following the
-  pattern in `storage/filesystem_storage.go`; unimplemented backends return
-  `fmt.Errorf("not implemented yet")` per method (see `s3_storage.go`,
-  `bunny_storage.go`) rather than panicking.
+- All interfaces implementations with `var _ Interface = (*Impl)(nil)`.
 
 ## Things to know before changing behavior
 

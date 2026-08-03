@@ -83,7 +83,28 @@ func readConfig() (*config.Config, error) {
 		return nil, fmt.Errorf("failed to parse config %s: %w", configFile, err)
 	}
 
+	if err := ensureNoClashWithOutputDirectories(&cfg); err != nil {
+		return nil, fmt.Errorf("invalid config %s: %w", configFile, err)
+	}
+
 	return &cfg, nil
+}
+
+func ensureNoClashWithOutputDirectories(c *config.Config) error {
+	outputDirs := make(map[string]string, len(c.Identities))
+
+	for key, identity := range c.Identities {
+		if identity.OutputDir == "" {
+			return fmt.Errorf("identity %q has an empty output_dir", key)
+		}
+
+		if owner, clash := outputDirs[identity.OutputDir]; clash {
+			return fmt.Errorf("identities %q and %q both use output_dir %q", owner, key, identity.OutputDir)
+		}
+		outputDirs[identity.OutputDir] = key
+	}
+
+	return nil
 }
 
 func orderIdentities(cfg *config.Config) ([]string, error) {
