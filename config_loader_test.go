@@ -1,0 +1,131 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"homelink-utilities/config"
+)
+
+func writeTempConfig(t *testing.T, contents string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+		t.Fatalf("failed to write temp config: %v", err)
+	}
+	return path
+}
+
+func TestLoadConfig_Success(t *testing.T) {
+	path := writeTempConfig(t, `
+[identities.root]
+common_name = "Root CA"
+output_dir = "root"
+
+[identities.leaf]
+common_name = "Leaf"
+output_dir = "leaf"
+signed_by = "root"
+
+[subjects.default]
+organization = "Acme"
+country = "US"
+`)
+
+	cfg, err := loadConfig(path)
+	if err != nil {
+		t.Fatalf("loadConfig() unexpected error: %v", err)
+	}
+
+	if len(cfg.Identities) != 2 {
+		t.Fatalf("expected 2 identities, got %d", len(cfg.Identities))
+	}
+	if cfg.Identities["root"].CommonName != "Root CA" {
+		t.Errorf("unexpected common name: %s", cfg.Identities["root"].CommonName)
+	}
+}
+
+func TestLoadConfig_MissingFile(t *testing.T) {
+	_, err := loadConfig(filepath.Join(t.TempDir(), "missing.toml"))
+	if err == nil {
+		t.Fatal("expected error for missing file, got nil")
+	}
+}
+
+func TestLoadConfig_InvalidTOML(t *testing.T) {
+	path := writeTempConfig(t, `not valid toml [[[`)
+
+	_, err := loadConfig(path)
+	if err == nil {
+		t.Fatal("expected error for invalid TOML, got nil")
+	}
+}
+
+func TestLoadConfig_ClashingOutputDirs(t *testing.T) {
+	path := writeTempConfig(t, `
+[identities.a]
+common_name = "A"
+output_dir = "same"
+
+[identities.b]
+common_name = "B"
+output_dir = "same"
+`)
+
+	_, err := loadConfig(path)
+	if err == nil {
+		t.Fatal("expected error for clashing output dirs, got nil")
+	}
+	if !strings.Contains(err.Error(), "same") {
+		t.Errorf("expected error to mention clashing dir, got: %v", err)
+	}
+}
+
+func TestEnsureNoClashWithOutputDirectories(t *testing.T) {
+	tests := []struct {
+		name    string
+		cfg     config.Config
+		wantErr bool
+	}{
+		{
+			name: "no clash",
+			cfg: config.Config{
+				Identities: map[string]config.IdentitiesConfig{
+					"a": {OutputDir: "dir-a"},
+					"b": {OutputDir: "dir-b"},
+				},
+			},
+			wantErr: false,
+		},
+		{
+			name: "clash",
+			cfg: config.Config{
+				Identities: map[string]config.IdentitiesConfig{
+					"a": {OutputDir: "dir"},
+					"b": {OutputDir: "dir"},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "empty output dir",
+			cfg: config.Config{
+				Identities: map[string]config.IdentitiesConfig{
+					"a": {OutputDir: ""},
+				},
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ensureNoClashWithOutputDirectories(&tt.cfg)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("ensureNoClashWithOutputDirectories() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
