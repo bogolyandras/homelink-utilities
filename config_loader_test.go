@@ -83,6 +83,96 @@ output_dir = "same"
 	}
 }
 
+func TestLoadConfig_UnknownSubjectReference(t *testing.T) {
+	path := writeTempConfig(t, `
+[identities.leaf]
+common_name = "Leaf"
+output_dir = "leaf"
+subject_reference = "engineering"
+
+[subjects.default]
+organization = "Acme"
+`)
+
+	_, err := loadConfig(path)
+	if err == nil {
+		t.Fatal("expected error for unknown subject_reference, got nil")
+	}
+	if !strings.Contains(err.Error(), "engineering") {
+		t.Errorf("expected error to mention the unknown subject, got: %v", err)
+	}
+}
+
+func TestEnsureSubjectReferencesExist(t *testing.T) {
+	tests := []struct {
+		name    string
+		cfg     config.Config
+		wantErr bool
+	}{
+		{
+			name: "no reference, no default needed",
+			cfg: config.Config{
+				Identities: map[string]config.IdentitiesConfig{"a": {}},
+			},
+			wantErr: false,
+		},
+		{
+			name: "reference to an existing subject",
+			cfg: config.Config{
+				Subjects:   map[string]config.SubjectConfig{"engineering": {Organization: "Eng"}},
+				Identities: map[string]config.IdentitiesConfig{"a": {SubjectReference: "engineering"}},
+			},
+			wantErr: false,
+		},
+		{
+			name: "reference to a missing subject",
+			cfg: config.Config{
+				Identities: map[string]config.IdentitiesConfig{"a": {SubjectReference: "engineering"}},
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ensureSubjectReferencesExist(&tt.cfg)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("ensureSubjectReferencesExist() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestResolveSubject(t *testing.T) {
+	cfg := &config.Config{
+		Subjects: map[string]config.SubjectConfig{
+			"default":     {Organization: "Homelink"},
+			"engineering": {Organization: "Homelink Eng"},
+		},
+	}
+
+	t.Run("empty reference falls back to default", func(t *testing.T) {
+		got := resolveSubject(cfg, config.IdentitiesConfig{})
+		if got.Organization != "Homelink" {
+			t.Errorf("expected default subject, got %+v", got)
+		}
+	})
+
+	t.Run("explicit reference is honored", func(t *testing.T) {
+		got := resolveSubject(cfg, config.IdentitiesConfig{SubjectReference: "engineering"})
+		if got.Organization != "Homelink Eng" {
+			t.Errorf("expected engineering subject, got %+v", got)
+		}
+	})
+
+	t.Run("missing default yields the zero value", func(t *testing.T) {
+		got := resolveSubject(&config.Config{}, config.IdentitiesConfig{})
+		if got != (config.SubjectConfig{}) {
+			t.Errorf("expected zero-value subject, got %+v", got)
+		}
+	})
+}
+
 func TestEnsureNoClashWithOutputDirectories(t *testing.T) {
 	tests := []struct {
 		name    string

@@ -89,6 +89,60 @@ func TestCreateOrRetrieveCertificate_GeneratesAndPersists(t *testing.T) {
 	}
 }
 
+func TestCreateOrRetrieveCertificate_SerialNumberIsRandomAndPositive(t *testing.T) {
+	s := newMemoryStorage()
+
+	rootIdentity := config.IdentitiesConfig{OutputDir: "root", IsCA: true}
+	leafAIdentity := config.IdentitiesConfig{OutputDir: "leaf-a", SignedBy: "root"}
+	leafBIdentity := config.IdentitiesConfig{OutputDir: "leaf-b", SignedBy: "root"}
+
+	identities := NewIdentityStore()
+	identities.SetMetadata("root", rootIdentity)
+	identities.SetMetadata("leaf-a", leafAIdentity)
+	identities.SetMetadata("leaf-b", leafBIdentity)
+
+	rootKey, err := createOrRetrievePrivateKey("root", rootIdentity, s)
+	if err != nil {
+		t.Fatalf("unexpected error generating root key: %v", err)
+	}
+	identities.SetPrivateKey("root", rootKey)
+	rootCert, err := createOrRetrieveCertificate("root", rootIdentity, config.SubjectConfig{}, s, identities)
+	if err != nil {
+		t.Fatalf("unexpected error generating root certificate: %v", err)
+	}
+	identities.SetCertificate("root", rootCert)
+
+	leafAKey, err := createOrRetrievePrivateKey("leaf-a", leafAIdentity, s)
+	if err != nil {
+		t.Fatalf("unexpected error generating leaf-a key: %v", err)
+	}
+	identities.SetPrivateKey("leaf-a", leafAKey)
+	leafACert, err := createOrRetrieveCertificate("leaf-a", leafAIdentity, config.SubjectConfig{}, s, identities)
+	if err != nil {
+		t.Fatalf("unexpected error generating leaf-a certificate: %v", err)
+	}
+
+	leafBKey, err := createOrRetrievePrivateKey("leaf-b", leafBIdentity, s)
+	if err != nil {
+		t.Fatalf("unexpected error generating leaf-b key: %v", err)
+	}
+	identities.SetPrivateKey("leaf-b", leafBKey)
+	leafBCert, err := createOrRetrieveCertificate("leaf-b", leafBIdentity, config.SubjectConfig{}, s, identities)
+	if err != nil {
+		t.Fatalf("unexpected error generating leaf-b certificate: %v", err)
+	}
+
+	// two siblings signed by the same issuer must not collide on serial.
+	if leafACert.SerialNumber.Cmp(leafBCert.SerialNumber) == 0 {
+		t.Error("expected leaf-a and leaf-b to have different serial numbers")
+	}
+	for name, cert := range map[string]*x509.Certificate{"root": rootCert, "leaf-a": leafACert, "leaf-b": leafBCert} {
+		if cert.SerialNumber.Sign() <= 0 {
+			t.Errorf("expected %s to have a positive serial number, got %v", name, cert.SerialNumber)
+		}
+	}
+}
+
 func TestCreateOrRetrieveCertificate_InjectsSubjectMetadata(t *testing.T) {
 	s := newMemoryStorage()
 	identity := config.IdentitiesConfig{

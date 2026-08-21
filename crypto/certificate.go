@@ -33,6 +33,24 @@ var extKeyUsageByName = map[string]x509.ExtKeyUsage{
 
 const supportedExtKeyUsageNames = "server_auth, client_auth, code_signing, email_protection, time_stamping, ocsp_signing"
 
+// serialNumberLimit bounds generated certificate serial numbers to 128 bits
+// of randomness — comfortably above the 64-bit minimum required by the
+// CA/Browser Forum Baseline Requirements, and well within X.509's 20-octet
+// serial number limit.
+var serialNumberLimit = new(big.Int).Lsh(big.NewInt(1), 128)
+
+// generateSerialNumber returns a random positive certificate serial number.
+// Each call is independent, so it's safe to use across every certificate
+// this package issues without risking (issuer, serial) collisions between
+// siblings signed by the same CA.
+func generateSerialNumber() (*big.Int, error) {
+	serialNumber, err := rand.Int(rand.Reader, serialNumberLimit)
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate certificate serial number: %w", err)
+	}
+	return serialNumber, nil
+}
+
 func ParseCertificate(contents []byte) (*x509.Certificate, error) {
 	block, _ := pem.Decode(contents)
 	if block == nil {
@@ -72,13 +90,18 @@ func newCertificateTemplate(identity config.IdentitiesConfig, subject config.Sub
 		return nil, err
 	}
 
+	serialNumber, err := generateSerialNumber()
+	if err != nil {
+		return nil, err
+	}
+
 	validityDays := identity.ValidityDays
 	if validityDays == 0 {
 		validityDays = defaultValidityDays
 	}
 
 	template := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
+		SerialNumber: serialNumber,
 		Subject:      subjectName,
 		// modern TLS clients validate against SANs, not the Subject CN, so
 		// the common name is also added to the SAN list if not already there.

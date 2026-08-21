@@ -56,21 +56,23 @@ whole config map passed around. See `README.md` for the full data flow.
   `common_name` is additionally appended to the SAN list if not already
   present (`dnsNamesWithCommonName`), since clients validate SANs, not the
   Subject CN.
-- `run.go` resolves `cfg.Subjects["default"]` once and passes it into every
-  `createOrRetrieveCertificate` call as `defaultSubject`, which becomes the
-  `subject config.SubjectConfig` argument to `crypto.CreateSignedCertificate`
-  — every certificate gets the *same* subject regardless of identity;
-  there's no per-identity subject selection yet, and a missing
-  `[subjects.default]` table silently yields an empty Subject (beyond
-  CommonName) rather than an error.
+- `resolveSubject` (`config_loader.go`) picks the `config.SubjectConfig` a
+  given identity uses: `cfg.Subjects[identity.SubjectReference]`, or
+  `cfg.Subjects["default"]` if `SubjectReference` is empty. `run.go` calls
+  it per identity, inside the provisioning loop, and passes the result as
+  the `subject` argument to `createOrRetrieveCertificate`. A missing
+  *implicit* `default` silently yields an empty Subject (beyond CommonName)
+  — but an *explicit* `subject_reference` naming a subject that doesn't
+  exist is caught earlier, at load time, by `ensureSubjectReferencesExist`
+  (a config error, not a silent fallback).
 - `config.SubjectConfig` mirrors `pkix.Name`'s DN attributes: `Organization`,
   `OrganizationalUnit`, `Country`, `Province`, `Locality`, `StreetAddress`,
   `PostalCode`, `SerialNumber` (all scalar `string` in config, even though
   `pkix.Name`'s fields are `[]string` — `newCertificateTemplate` wraps each
   non-empty one via `singleValue`; `pkix.Name.Names`/`.ExtraNames`, the raw
   ASN.1 attribute overrides, aren't exposed). `SerialNumber` here is the DN
-  attribute, unrelated to `x509.Certificate.SerialNumber` (always `1` in
-  this codebase).
+  attribute, unrelated to `x509.Certificate.SerialNumber` (see
+  `generateSerialNumber` below).
 - `IdentitiesConfig` also carries `IPAddresses` (`ip_addresses`, parsed with
   `net.ParseIP` — an unparsable entry is a config error), `ValidityDays`
   (`validity_days`, default `defaultValidityDays = 365`), `ExtendedKeyUsages`
@@ -83,8 +85,11 @@ whole config map passed around. See `README.md` for the full data flow.
   returns `(*x509.Certificate, error)`; `CreateSignedCertificate`'s own
   signature is unchanged, it just propagates that error.
 - `x509.Certificate.SerialNumber` (the cert's own serial, not
-  `pkix.Name.SerialNumber`) is still hardcoded to `1` for every certificate
-  — a known, not-yet-fixed collision risk when two certs share an issuer.
+  `pkix.Name.SerialNumber`) comes from `generateSerialNumber`
+  (`crypto/certificate.go`): a random positive value up to 128 bits via
+  `crypto/rand`, generated fresh per certificate. This avoids `(issuer,
+  serial)` collisions between sibling certs signed by the same CA — it used
+  to be hardcoded to `1` for every certificate, which risked exactly that.
 - Existing `.crt` files on disk are loaded as-is, never regenerated to pick
   up template changes — flipping `is_ca` (or anything else) in `config.toml`
   has no effect on an identity whose `.crt` already exists. Delete the

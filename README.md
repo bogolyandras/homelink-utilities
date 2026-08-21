@@ -25,8 +25,9 @@ output to disk.
      list if not already present there, since TLS clients validate hostnames
      against SANs, not the Subject CN). The rest of its Subject —
      Organization, OrganizationalUnit, Country, Province, Locality,
-     StreetAddress, PostalCode, SerialNumber — comes from
-     `[subjects.default]`. If `is_ca` is true it gets
+     StreetAddress, PostalCode, SerialNumber — comes from the
+     `[subjects.<name>]` entry named by `subject_reference` (or `default` if
+     that's empty). If `is_ca` is true it gets
      `BasicConstraints CA:TRUE` and CertSign/CRLSign key usage; otherwise it
      gets ordinary leaf key usage and `ExtKeyUsage: ServerAuth`. `is_ca` is
      independent of `signed_by` — an intermediate CA has both set. IP SANs
@@ -50,13 +51,6 @@ output to disk.
    `S3Storage` and `BunnyStorage` are stubs (`storage/s3_storage.go`,
    `storage/bunny_storage.go`) that return "not implemented yet".
 
-### Known limitations
-
-- Only `[subjects.default]` is used — every certificate's Organization/
-  Country come from that one entry, regardless of how many `[subjects.*]`
-  tables are declared. There's no per-identity way to pick a different one
-  yet.
-
 ## Configuration
 
 ```toml
@@ -69,6 +63,11 @@ locality            = "Budapest"
 street_address      = "Main Street 1"
 postal_code         = "1011"
 serial_number       = "SN-001"
+
+[subjects.dashboard-team]
+organization        = "Homelink"
+organizational_unit = "Dashboard Team"
+country             = "HU"
 
 [identities.ca]
 common_name               = "homelink.local"
@@ -86,16 +85,18 @@ output_dir                = "certs/dashboard"
 signed_by                 = "ca"
 is_ca                     = true
 extended_key_usages       = ["server_auth", "client_auth"]
+subject_reference         = "dashboard-team"
 ```
 
 - `[subjects.<name>]` — reusable Subject metadata, mapping onto
   `crypto/x509/pkix.Name`: `organization`, `organizational_unit`, `country`,
   `province`, `locality`, `street_address`, `postal_code`, `serial_number`
   (the pkix.Name "serialNumber" DN attribute — not the certificate's own
-  serial number, which this tool always sets to 1). Every field is optional
-  and, if empty, is simply omitted from the certificate's Subject. Only the
-  `default` entry is currently used, applied identically to every
-  certificate.
+  serial number, which is randomly generated per certificate). Every field
+  is optional and, if empty, is simply omitted from the certificate's
+  Subject. Which entry an identity uses is selected by its
+  `subject_reference` (see below); identities that don't set one use
+  `default`.
 - `[identities.<key>]` — one certificate/key pair to produce.
   - `common_name` — certificate Subject CommonName; also added to the SAN
     list automatically if not already present in
@@ -127,6 +128,11 @@ extended_key_usages       = ["server_auth", "client_auth"]
     of `signed_by`: a root is `is_ca = true` with no `signed_by`; an
     intermediate CA is `is_ca = true` *and* has a `signed_by`. Defaults to
     `false`.
+  - `subject_reference` — which `[subjects.<name>]` entry this identity's
+    certificate takes its Organization/Country/etc. from. Omit it to use
+    `default`. If set, the named entry must exist — an unknown reference is
+    a config error at load time (unlike a missing `default`, which is
+    silently tolerated as an empty Subject beyond CommonName).
 
 ## Usage
 

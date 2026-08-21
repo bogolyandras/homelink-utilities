@@ -34,6 +34,12 @@ type IdentitiesConfig struct {
 	OutputDir   string   `toml:"output_dir"`
 	SignedBy    string   `toml:"signed_by"`
 	IsCA        bool     `toml:"is_ca"`
+	// SubjectReference names the [subjects.<name>] entry this identity's
+	// certificate takes its Organization/Country/etc. from. Empty means
+	// "default" — the entry named "default", if any (missing is tolerated
+	// for that implicit fallback only; an explicit reference to a
+	// non-existent subject is a config error).
+	SubjectReference string `toml:"subject_reference"`
 	// ValidityDays is how many days the certificate is valid for, starting
 	// from generation time. Defaults to 365 if zero/unset.
 	ValidityDays int `toml:"validity_days"`
