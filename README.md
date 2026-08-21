@@ -7,8 +7,9 @@ output to disk.
 ## How it works
 
 1. `config.toml` declares one or more **identities** — each with a common
-   name, optional subject alternative names, an output path, and an optional
-   `signed_by` reference to another identity (its intended issuer).
+   name, optional subject alternative names, an output path, an optional
+   `signed_by` reference to another identity (its intended issuer), and an
+   `is_ca` flag.
 2. Identities are topologically sorted (`topsort/`) by their `signed_by`
    relationships, so an issuer is always processed before anything it signs.
    A cycle or a reference to an unknown identity is reported as an error
@@ -19,7 +20,21 @@ output to disk.
    - If `<output_dir>.crt` already exists, the existing certificate is
      loaded; otherwise a new certificate is created and saved — signed by
      its `signed_by` identity's key/certificate, or self-signed if it has
-     none.
+     none. Its Subject CommonName and DNS SANs come from `common_name`/
+     `subject_alternative_names` (with `common_name` also added to the SAN
+     list if not already present there, since TLS clients validate hostnames
+     against SANs, not the Subject CN). The rest of its Subject —
+     Organization, OrganizationalUnit, Country, Province, Locality,
+     StreetAddress, PostalCode, SerialNumber — comes from
+     `[subjects.default]`. If `is_ca` is true it gets
+     `BasicConstraints CA:TRUE` and CertSign/CRLSign key usage; otherwise it
+     gets ordinary leaf key usage and `ExtKeyUsage: ServerAuth`. `is_ca` is
+     independent of `signed_by` — an intermediate CA has both set. IP SANs
+     come from `ip_addresses`; validity length from `validity_days`
+     (default 365); Extended Key Usage from `extended_key_usages` (default
+     `["server_auth"]` for a non-CA identity, none for a CA); and, for a CA
+     identity only, `max_path_len` constrains how many further intermediate
+     CAs may sit beneath it.
    - Identities with a `signed_by` also get `<output_dir>.chain.crt` and
      `<output_dir>.fullchain.crt`, (re)built every run from the identity's
      ancestor chain (`chain` = ancestors, `fullchain` = leaf + ancestors).
@@ -37,36 +52,68 @@ output to disk.
 
 ### Known limitations
 
-- There is no `is_ca` concept yet: every certificate is issued with
-  `IsCA: true` and CA-capable key usage, whether it's meant to be a root, an
-  intermediate, or a leaf/end-entity certificate.
-- `[subjects.*]` config is parsed but not yet wired into certificate
-  generation.
+- Only `[subjects.default]` is used — every certificate's Organization/
+  Country come from that one entry, regardless of how many `[subjects.*]`
+  tables are declared. There's no per-identity way to pick a different one
+  yet.
 
 ## Configuration
 
 ```toml
 [subjects.default]
-organization = "Homelink"
-country      = "HU"
+organization        = "Homelink"
+organizational_unit = "Engineering"
+country             = "HU"
+province            = "Budapest"
+locality            = "Budapest"
+street_address      = "Main Street 1"
+postal_code         = "1011"
+serial_number       = "SN-001"
 
 [identities.ca]
 common_name               = "homelink.local"
 subject_alternative_names = ["www.homelink.local", "api.homelink.local"]
 output_dir                = "certs/homelink"
+is_ca                     = true
+validity_days             = 3650
+max_path_len              = 1
 
 [identities.middle]
 common_name               = "dashboard.homelink.local"
 subject_alternative_names = []
+ip_addresses              = ["192.168.1.10"]
 output_dir                = "certs/dashboard"
 signed_by                 = "ca"
+is_ca                     = true
+extended_key_usages       = ["server_auth", "client_auth"]
 ```
 
-- `[subjects.<name>]` — reusable subject metadata (organization, country).
-  Not yet wired into certificate generation.
+- `[subjects.<name>]` — reusable Subject metadata, mapping onto
+  `crypto/x509/pkix.Name`: `organization`, `organizational_unit`, `country`,
+  `province`, `locality`, `street_address`, `postal_code`, `serial_number`
+  (the pkix.Name "serialNumber" DN attribute — not the certificate's own
+  serial number, which this tool always sets to 1). Every field is optional
+  and, if empty, is simply omitted from the certificate's Subject. Only the
+  `default` entry is currently used, applied identically to every
+  certificate.
 - `[identities.<key>]` — one certificate/key pair to produce.
-  - `common_name` — certificate CN.
-  - `subject_alternative_names` — SAN list.
+  - `common_name` — certificate Subject CommonName; also added to the SAN
+    list automatically if not already present in
+    `subject_alternative_names`.
+  - `subject_alternative_names` — certificate DNS SANs.
+  - `ip_addresses` — certificate IP SANs. Each entry must parse as an IP
+    address (e.g. `"192.168.1.10"`).
+  - `validity_days` — how many days the certificate is valid for, starting
+    from generation time. Defaults to `365`.
+  - `extended_key_usages` — Extended Key Usage list by name: `server_auth`,
+    `client_auth`, `code_signing`, `email_protection`, `time_stamping`,
+    `ocsp_signing`. Defaults to `["server_auth"]` for a non-CA identity;
+    defaults to none (unrestricted) for a CA identity. An unrecognized name
+    is a config error.
+  - `max_path_len` — CA-only: constrains how many intermediate CAs may
+    appear below this one in the chain. Omit for unconstrained (the normal
+    case); `0` means this CA may only sign leaf/end-entity certificates, not
+    further CAs. No effect on a non-CA identity.
   - `output_dir` — path (without extension) for the `.pem` key and the
     `.crt` / `.chain.crt` / `.fullchain.crt` certificate files, relative to
     the working directory.
@@ -74,6 +121,12 @@ signed_by                 = "ca"
     identity's certificate. Also determines generation order: an issuer is
     always processed before anything it signs. Omit it to make the identity
     a self-signed root.
+  - `is_ca` — whether this certificate is itself a CA (`BasicConstraints
+    CA:TRUE`, CertSign/CRLSign key usage) as opposed to a leaf/end-entity
+    certificate (ordinary key usage, `ExtKeyUsage: ServerAuth`). Independent
+    of `signed_by`: a root is `is_ca = true` with no `signed_by`; an
+    intermediate CA is `is_ca = true` *and* has a `signed_by`. Defaults to
+    `false`.
 
 ## Usage
 

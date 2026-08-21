@@ -43,11 +43,52 @@ whole config map passed around. See `README.md` for the full data flow.
   **excluded from both** chain files even for non-root identities — so a
   leaf signed directly by a root ends up with an empty `chain.crt` and a
   `fullchain.crt` identical to `cert.crt`. This is intentional, not a bug.
-- There is currently no `is_ca` concept: `crypto.newCertificateTemplate`
-  unconditionally sets `IsCA: true` and `KeyUsage` includes `CertSign` for
-  every certificate, leaf or CA. A leaf cert is therefore technically CA-
-  capable too. Known follow-up, not yet scheduled.
-- `[subjects.*]` config is parsed but not yet used when building certificates.
+- `crypto.CreateSignedCertificate`/`newCertificateTemplate` (`crypto/certificate.go`)
+  take `config.IdentitiesConfig` and `config.SubjectConfig` directly — the
+  `crypto` package imports `config` and builds the x509 template straight
+  from those TOML-mapped structs, no intermediate spec type.
+  `identity.IsCA` drives the template: `true` → `BasicConstraints CA:TRUE` +
+  `KeyUsage: CertSign|CRLSign`; `false` (default) → ordinary key usage +
+  `ExtKeyUsage: ServerAuth`. It's independent of `signed_by` — an
+  intermediate CA has both `is_ca = true` and a `signed_by`.
+  `common_name`/`subject_alternative_names` are injected into the cert's
+  Subject CommonName/DNSNames (they used to only be used for logging) —
+  `common_name` is additionally appended to the SAN list if not already
+  present (`dnsNamesWithCommonName`), since clients validate SANs, not the
+  Subject CN.
+- `run.go` resolves `cfg.Subjects["default"]` once and passes it into every
+  `createOrRetrieveCertificate` call as `defaultSubject`, which becomes the
+  `subject config.SubjectConfig` argument to `crypto.CreateSignedCertificate`
+  — every certificate gets the *same* subject regardless of identity;
+  there's no per-identity subject selection yet, and a missing
+  `[subjects.default]` table silently yields an empty Subject (beyond
+  CommonName) rather than an error.
+- `config.SubjectConfig` mirrors `pkix.Name`'s DN attributes: `Organization`,
+  `OrganizationalUnit`, `Country`, `Province`, `Locality`, `StreetAddress`,
+  `PostalCode`, `SerialNumber` (all scalar `string` in config, even though
+  `pkix.Name`'s fields are `[]string` — `newCertificateTemplate` wraps each
+  non-empty one via `singleValue`; `pkix.Name.Names`/`.ExtraNames`, the raw
+  ASN.1 attribute overrides, aren't exposed). `SerialNumber` here is the DN
+  attribute, unrelated to `x509.Certificate.SerialNumber` (always `1` in
+  this codebase).
+- `IdentitiesConfig` also carries `IPAddresses` (`ip_addresses`, parsed with
+  `net.ParseIP` — an unparsable entry is a config error), `ValidityDays`
+  (`validity_days`, default `defaultValidityDays = 365`), `ExtendedKeyUsages`
+  (`extended_key_usages`, names resolved via `extKeyUsageByName` — an
+  unknown name is a config error; defaults to `["server_auth"]` for a
+  non-CA identity, none for a CA identity), and `MaxPathLen` (`max_path_len`,
+  a `*int` so TOML can distinguish "unset" from `0` — only applied when
+  `IsCA` is true, sets `x509.Certificate.MaxPathLen`/`.MaxPathLenZero`).
+  Because `newCertificateTemplate` can now fail (bad IP or EKU name), it
+  returns `(*x509.Certificate, error)`; `CreateSignedCertificate`'s own
+  signature is unchanged, it just propagates that error.
+- `x509.Certificate.SerialNumber` (the cert's own serial, not
+  `pkix.Name.SerialNumber`) is still hardcoded to `1` for every certificate
+  — a known, not-yet-fixed collision risk when two certs share an issuer.
+- Existing `.crt` files on disk are loaded as-is, never regenerated to pick
+  up template changes — flipping `is_ca` (or anything else) in `config.toml`
+  has no effect on an identity whose `.crt` already exists. Delete the
+  `.crt` (the `.pem` key can stay) to force reissuance.
 
 ## Sensitive files — do not read or print contents
 

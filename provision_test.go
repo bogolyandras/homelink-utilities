@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"crypto/ecdsa"
+	"crypto/x509"
+	"net"
 	"testing"
 
 	"homelink-utilities/config"
@@ -66,7 +68,7 @@ func TestCreateOrRetrieveCertificate_GeneratesAndPersists(t *testing.T) {
 	identities.SetMetadata("leaf", identity)
 	identities.SetPrivateKey("leaf", key)
 
-	cert, err := createOrRetrieveCertificate("leaf", identity, s, identities)
+	cert, err := createOrRetrieveCertificate("leaf", identity, config.SubjectConfig{}, s, identities)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -87,11 +89,404 @@ func TestCreateOrRetrieveCertificate_GeneratesAndPersists(t *testing.T) {
 	}
 }
 
+func TestCreateOrRetrieveCertificate_InjectsSubjectMetadata(t *testing.T) {
+	s := newMemoryStorage()
+	identity := config.IdentitiesConfig{
+		OutputDir:               "leaf",
+		CommonName:              "leaf.homelink.local",
+		SubjectAlternativeNames: []string{"leaf.homelink.local", "alt.homelink.local"},
+	}
+	defaultSubject := config.SubjectConfig{
+		Organization:       "Homelink",
+		OrganizationalUnit: "Engineering",
+		Country:            "HU",
+		Province:           "Budapest",
+		Locality:           "Budapest",
+		StreetAddress:      "Main Street 1",
+		PostalCode:         "1011",
+		SerialNumber:       "SN-001",
+	}
+
+	key, err := createOrRetrievePrivateKey("leaf", identity, s)
+	if err != nil {
+		t.Fatalf("unexpected error generating key: %v", err)
+	}
+
+	identities := NewIdentityStore()
+	identities.SetMetadata("leaf", identity)
+	identities.SetPrivateKey("leaf", key)
+
+	cert, err := createOrRetrieveCertificate("leaf", identity, defaultSubject, s, identities)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if cert.Subject.CommonName != identity.CommonName {
+		t.Errorf("expected CommonName %q, got %q", identity.CommonName, cert.Subject.CommonName)
+	}
+	if len(cert.DNSNames) != len(identity.SubjectAlternativeNames) {
+		t.Fatalf("expected DNSNames %v, got %v", identity.SubjectAlternativeNames, cert.DNSNames)
+	}
+	for i, san := range identity.SubjectAlternativeNames {
+		if cert.DNSNames[i] != san {
+			t.Errorf("expected DNSNames[%d] = %q, got %q", i, san, cert.DNSNames[i])
+		}
+	}
+
+	if got := cert.Subject.Organization; len(got) != 1 || got[0] != defaultSubject.Organization {
+		t.Errorf("expected Organization %q, got %v", defaultSubject.Organization, got)
+	}
+	if got := cert.Subject.OrganizationalUnit; len(got) != 1 || got[0] != defaultSubject.OrganizationalUnit {
+		t.Errorf("expected OrganizationalUnit %q, got %v", defaultSubject.OrganizationalUnit, got)
+	}
+	if got := cert.Subject.Country; len(got) != 1 || got[0] != defaultSubject.Country {
+		t.Errorf("expected Country %q, got %v", defaultSubject.Country, got)
+	}
+	if got := cert.Subject.Province; len(got) != 1 || got[0] != defaultSubject.Province {
+		t.Errorf("expected Province %q, got %v", defaultSubject.Province, got)
+	}
+	if got := cert.Subject.Locality; len(got) != 1 || got[0] != defaultSubject.Locality {
+		t.Errorf("expected Locality %q, got %v", defaultSubject.Locality, got)
+	}
+	if got := cert.Subject.StreetAddress; len(got) != 1 || got[0] != defaultSubject.StreetAddress {
+		t.Errorf("expected StreetAddress %q, got %v", defaultSubject.StreetAddress, got)
+	}
+	if got := cert.Subject.PostalCode; len(got) != 1 || got[0] != defaultSubject.PostalCode {
+		t.Errorf("expected PostalCode %q, got %v", defaultSubject.PostalCode, got)
+	}
+	if got := cert.Subject.SerialNumber; got != defaultSubject.SerialNumber {
+		t.Errorf("expected SerialNumber %q, got %q", defaultSubject.SerialNumber, got)
+	}
+}
+
+func TestCreateOrRetrieveCertificate_EmptySubjectFieldsOmitted(t *testing.T) {
+	s := newMemoryStorage()
+	identity := config.IdentitiesConfig{OutputDir: "leaf", CommonName: "leaf.homelink.local"}
+
+	key, err := createOrRetrievePrivateKey("leaf", identity, s)
+	if err != nil {
+		t.Fatalf("unexpected error generating key: %v", err)
+	}
+
+	identities := NewIdentityStore()
+	identities.SetMetadata("leaf", identity)
+	identities.SetPrivateKey("leaf", key)
+
+	cert, err := createOrRetrieveCertificate("leaf", identity, config.SubjectConfig{}, s, identities)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if len(cert.Subject.Organization) != 0 {
+		t.Errorf("expected no Organization, got %v", cert.Subject.Organization)
+	}
+	if len(cert.Subject.OrganizationalUnit) != 0 {
+		t.Errorf("expected no OrganizationalUnit, got %v", cert.Subject.OrganizationalUnit)
+	}
+	if len(cert.Subject.Country) != 0 {
+		t.Errorf("expected no Country, got %v", cert.Subject.Country)
+	}
+	if len(cert.Subject.Province) != 0 {
+		t.Errorf("expected no Province, got %v", cert.Subject.Province)
+	}
+	if len(cert.Subject.Locality) != 0 {
+		t.Errorf("expected no Locality, got %v", cert.Subject.Locality)
+	}
+	if len(cert.Subject.StreetAddress) != 0 {
+		t.Errorf("expected no StreetAddress, got %v", cert.Subject.StreetAddress)
+	}
+	if len(cert.Subject.PostalCode) != 0 {
+		t.Errorf("expected no PostalCode, got %v", cert.Subject.PostalCode)
+	}
+	if cert.Subject.SerialNumber != "" {
+		t.Errorf("expected no SerialNumber, got %q", cert.Subject.SerialNumber)
+	}
+}
+
+func TestCreateOrRetrieveCertificate_ValidityDays(t *testing.T) {
+	s := newMemoryStorage()
+	identity := config.IdentitiesConfig{OutputDir: "leaf", ValidityDays: 30}
+
+	key, err := createOrRetrievePrivateKey("leaf", identity, s)
+	if err != nil {
+		t.Fatalf("unexpected error generating key: %v", err)
+	}
+
+	identities := NewIdentityStore()
+	identities.SetMetadata("leaf", identity)
+	identities.SetPrivateKey("leaf", key)
+
+	cert, err := createOrRetrieveCertificate("leaf", identity, config.SubjectConfig{}, s, identities)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	gotDays := cert.NotAfter.Sub(cert.NotBefore).Hours() / 24
+	if gotDays < 29.9 || gotDays > 30.1 {
+		t.Errorf("expected ~30 days of validity, got %.2f", gotDays)
+	}
+}
+
+func TestCreateOrRetrieveCertificate_ValidityDaysDefaultsTo365(t *testing.T) {
+	s := newMemoryStorage()
+	identity := config.IdentitiesConfig{OutputDir: "leaf"}
+
+	key, err := createOrRetrievePrivateKey("leaf", identity, s)
+	if err != nil {
+		t.Fatalf("unexpected error generating key: %v", err)
+	}
+
+	identities := NewIdentityStore()
+	identities.SetMetadata("leaf", identity)
+	identities.SetPrivateKey("leaf", key)
+
+	cert, err := createOrRetrieveCertificate("leaf", identity, config.SubjectConfig{}, s, identities)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	gotDays := cert.NotAfter.Sub(cert.NotBefore).Hours() / 24
+	if gotDays < 364.9 || gotDays > 365.1 {
+		t.Errorf("expected ~365 days of validity by default, got %.2f", gotDays)
+	}
+}
+
+func TestCreateOrRetrieveCertificate_IPAddresses(t *testing.T) {
+	s := newMemoryStorage()
+	identity := config.IdentitiesConfig{OutputDir: "leaf", IPAddresses: []string{"192.168.1.10", "10.0.0.1"}}
+
+	key, err := createOrRetrievePrivateKey("leaf", identity, s)
+	if err != nil {
+		t.Fatalf("unexpected error generating key: %v", err)
+	}
+
+	identities := NewIdentityStore()
+	identities.SetMetadata("leaf", identity)
+	identities.SetPrivateKey("leaf", key)
+
+	cert, err := createOrRetrieveCertificate("leaf", identity, config.SubjectConfig{}, s, identities)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if len(cert.IPAddresses) != 2 {
+		t.Fatalf("expected 2 IP SANs, got %v", cert.IPAddresses)
+	}
+	if !cert.IPAddresses[0].Equal(net.ParseIP("192.168.1.10")) {
+		t.Errorf("expected first IP SAN 192.168.1.10, got %v", cert.IPAddresses[0])
+	}
+	if !cert.IPAddresses[1].Equal(net.ParseIP("10.0.0.1")) {
+		t.Errorf("expected second IP SAN 10.0.0.1, got %v", cert.IPAddresses[1])
+	}
+}
+
+func TestCreateOrRetrieveCertificate_InvalidIPAddress(t *testing.T) {
+	s := newMemoryStorage()
+	identity := config.IdentitiesConfig{OutputDir: "leaf", IPAddresses: []string{"not-an-ip"}}
+
+	identities := NewIdentityStore()
+	identities.SetMetadata("leaf", identity)
+	identities.SetPrivateKey("leaf", mustGeneratePrivateKey(t))
+
+	_, err := createOrRetrieveCertificate("leaf", identity, config.SubjectConfig{}, s, identities)
+	if err == nil {
+		t.Fatal("expected error for invalid ip_addresses entry, got nil")
+	}
+}
+
+func TestCreateOrRetrieveCertificate_ExtendedKeyUsages(t *testing.T) {
+	s := newMemoryStorage()
+	identity := config.IdentitiesConfig{OutputDir: "leaf", ExtendedKeyUsages: []string{"client_auth"}}
+
+	key, err := createOrRetrievePrivateKey("leaf", identity, s)
+	if err != nil {
+		t.Fatalf("unexpected error generating key: %v", err)
+	}
+
+	identities := NewIdentityStore()
+	identities.SetMetadata("leaf", identity)
+	identities.SetPrivateKey("leaf", key)
+
+	cert, err := createOrRetrieveCertificate("leaf", identity, config.SubjectConfig{}, s, identities)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if len(cert.ExtKeyUsage) != 1 || cert.ExtKeyUsage[0] != x509.ExtKeyUsageClientAuth {
+		t.Errorf("expected ExtKeyUsage [ClientAuth], got %v", cert.ExtKeyUsage)
+	}
+}
+
+func TestCreateOrRetrieveCertificate_ExtendedKeyUsagesDefaultsToServerAuthForLeaf(t *testing.T) {
+	s := newMemoryStorage()
+	identity := config.IdentitiesConfig{OutputDir: "leaf"}
+
+	key, err := createOrRetrievePrivateKey("leaf", identity, s)
+	if err != nil {
+		t.Fatalf("unexpected error generating key: %v", err)
+	}
+
+	identities := NewIdentityStore()
+	identities.SetMetadata("leaf", identity)
+	identities.SetPrivateKey("leaf", key)
+
+	cert, err := createOrRetrieveCertificate("leaf", identity, config.SubjectConfig{}, s, identities)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if len(cert.ExtKeyUsage) != 1 || cert.ExtKeyUsage[0] != x509.ExtKeyUsageServerAuth {
+		t.Errorf("expected default ExtKeyUsage [ServerAuth], got %v", cert.ExtKeyUsage)
+	}
+}
+
+func TestCreateOrRetrieveCertificate_InvalidExtendedKeyUsage(t *testing.T) {
+	s := newMemoryStorage()
+	identity := config.IdentitiesConfig{OutputDir: "leaf", ExtendedKeyUsages: []string{"not_a_real_usage"}}
+
+	identities := NewIdentityStore()
+	identities.SetMetadata("leaf", identity)
+	identities.SetPrivateKey("leaf", mustGeneratePrivateKey(t))
+
+	_, err := createOrRetrieveCertificate("leaf", identity, config.SubjectConfig{}, s, identities)
+	if err == nil {
+		t.Fatal("expected error for invalid extended_key_usages entry, got nil")
+	}
+}
+
+func TestCreateOrRetrieveCertificate_MaxPathLen(t *testing.T) {
+	s := newMemoryStorage()
+	zero := 0
+	identity := config.IdentitiesConfig{OutputDir: "ca", IsCA: true, MaxPathLen: &zero}
+
+	key, err := createOrRetrievePrivateKey("ca", identity, s)
+	if err != nil {
+		t.Fatalf("unexpected error generating key: %v", err)
+	}
+
+	identities := NewIdentityStore()
+	identities.SetMetadata("ca", identity)
+	identities.SetPrivateKey("ca", key)
+
+	cert, err := createOrRetrieveCertificate("ca", identity, config.SubjectConfig{}, s, identities)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if !cert.MaxPathLenZero || cert.MaxPathLen != 0 {
+		t.Errorf("expected MaxPathLen 0 (MaxPathLenZero: true), got MaxPathLen=%d MaxPathLenZero=%v", cert.MaxPathLen, cert.MaxPathLenZero)
+	}
+}
+
+func TestCreateOrRetrieveCertificate_MaxPathLenUnsetByDefault(t *testing.T) {
+	s := newMemoryStorage()
+	identity := config.IdentitiesConfig{OutputDir: "ca", IsCA: true}
+
+	key, err := createOrRetrievePrivateKey("ca", identity, s)
+	if err != nil {
+		t.Fatalf("unexpected error generating key: %v", err)
+	}
+
+	identities := NewIdentityStore()
+	identities.SetMetadata("ca", identity)
+	identities.SetPrivateKey("ca", key)
+
+	cert, err := createOrRetrieveCertificate("ca", identity, config.SubjectConfig{}, s, identities)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if cert.MaxPathLenZero {
+		t.Error("expected MaxPathLenZero: false when max_path_len is unset")
+	}
+}
+
+func TestCreateOrRetrieveCertificate_CommonNameAddedToSANsWhenMissing(t *testing.T) {
+	s := newMemoryStorage()
+	identity := config.IdentitiesConfig{
+		OutputDir:               "leaf",
+		CommonName:              "leaf.homelink.local",
+		SubjectAlternativeNames: []string{"alt.homelink.local"},
+	}
+
+	key, err := createOrRetrievePrivateKey("leaf", identity, s)
+	if err != nil {
+		t.Fatalf("unexpected error generating key: %v", err)
+	}
+
+	identities := NewIdentityStore()
+	identities.SetMetadata("leaf", identity)
+	identities.SetPrivateKey("leaf", key)
+
+	cert, err := createOrRetrieveCertificate("leaf", identity, config.SubjectConfig{}, s, identities)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	want := []string{"leaf.homelink.local", "alt.homelink.local"}
+	if len(cert.DNSNames) != len(want) {
+		t.Fatalf("expected DNSNames %v, got %v", want, cert.DNSNames)
+	}
+	for i, name := range want {
+		if cert.DNSNames[i] != name {
+			t.Errorf("expected DNSNames[%d] = %q, got %q", i, name, cert.DNSNames[i])
+		}
+	}
+}
+
+func TestCreateOrRetrieveCertificate_IsCADrivesTemplate(t *testing.T) {
+	s := newMemoryStorage()
+
+	caIdentity := config.IdentitiesConfig{OutputDir: "ca", IsCA: true}
+	leafIdentity := config.IdentitiesConfig{OutputDir: "leaf"}
+
+	identities := NewIdentityStore()
+
+	caKey, err := createOrRetrievePrivateKey("ca", caIdentity, s)
+	if err != nil {
+		t.Fatalf("unexpected error generating ca key: %v", err)
+	}
+	identities.SetMetadata("ca", caIdentity)
+	identities.SetPrivateKey("ca", caKey)
+	caCert, err := createOrRetrieveCertificate("ca", caIdentity, config.SubjectConfig{}, s, identities)
+	if err != nil {
+		t.Fatalf("unexpected error generating ca certificate: %v", err)
+	}
+
+	if !caCert.IsCA {
+		t.Error("expected IsCA: true to produce a certificate with IsCA set")
+	}
+	if caCert.KeyUsage&x509.KeyUsageCertSign == 0 {
+		t.Error("expected a CA certificate to have the CertSign key usage")
+	}
+
+	leafKey, err := createOrRetrievePrivateKey("leaf", leafIdentity, s)
+	if err != nil {
+		t.Fatalf("unexpected error generating leaf key: %v", err)
+	}
+	identities.SetMetadata("leaf", leafIdentity)
+	identities.SetPrivateKey("leaf", leafKey)
+	leafCert, err := createOrRetrieveCertificate("leaf", leafIdentity, config.SubjectConfig{}, s, identities)
+	if err != nil {
+		t.Fatalf("unexpected error generating leaf certificate: %v", err)
+	}
+
+	if leafCert.IsCA {
+		t.Error("expected IsCA: false (default) to produce a certificate without IsCA set")
+	}
+	if leafCert.KeyUsage&x509.KeyUsageCertSign != 0 {
+		t.Error("expected a non-CA certificate not to have the CertSign key usage")
+	}
+	if leafCert.ExtKeyUsage[0] != x509.ExtKeyUsageServerAuth {
+		t.Error("expected a non-CA certificate to have ExtKeyUsageServerAuth")
+	}
+}
+
 func TestCreateOrRetrieveCertificate_MissingPrivateKey(t *testing.T) {
 	s := newMemoryStorage()
 	identity := config.IdentitiesConfig{OutputDir: "leaf"}
 
-	_, err := createOrRetrieveCertificate("leaf", identity, s, NewIdentityStore())
+	_, err := createOrRetrieveCertificate("leaf", identity, config.SubjectConfig{}, s, NewIdentityStore())
 	if err == nil {
 		t.Fatal("expected error when private key is missing, got nil")
 	}
@@ -100,7 +495,7 @@ func TestCreateOrRetrieveCertificate_MissingPrivateKey(t *testing.T) {
 func TestCreateOrRetrieveCertificate_SignedByAnotherIdentity(t *testing.T) {
 	s := newMemoryStorage()
 
-	rootIdentity := config.IdentitiesConfig{OutputDir: "root"}
+	rootIdentity := config.IdentitiesConfig{OutputDir: "root", IsCA: true}
 	leafIdentity := config.IdentitiesConfig{OutputDir: "leaf", SignedBy: "root"}
 
 	identities := NewIdentityStore()
@@ -113,7 +508,7 @@ func TestCreateOrRetrieveCertificate_SignedByAnotherIdentity(t *testing.T) {
 	}
 	identities.SetPrivateKey("root", rootKey)
 
-	rootCert, err := createOrRetrieveCertificate("root", rootIdentity, s, identities)
+	rootCert, err := createOrRetrieveCertificate("root", rootIdentity, config.SubjectConfig{}, s, identities)
 	if err != nil {
 		t.Fatalf("unexpected error generating root certificate: %v", err)
 	}
@@ -125,7 +520,7 @@ func TestCreateOrRetrieveCertificate_SignedByAnotherIdentity(t *testing.T) {
 	}
 	identities.SetPrivateKey("leaf", leafKey)
 
-	leafCert, err := createOrRetrieveCertificate("leaf", leafIdentity, s, identities)
+	leafCert, err := createOrRetrieveCertificate("leaf", leafIdentity, config.SubjectConfig{}, s, identities)
 	if err != nil {
 		t.Fatalf("unexpected error generating leaf certificate: %v", err)
 	}
@@ -159,8 +554,8 @@ func TestCreateOrRetrieveCertificate_SignedByAnotherIdentity(t *testing.T) {
 func TestCreateOrRetrieveCertificate_ChainExcludesRootFullChainIncludesIntermediate(t *testing.T) {
 	s := newMemoryStorage()
 
-	rootIdentity := config.IdentitiesConfig{OutputDir: "root"}
-	intermediateIdentity := config.IdentitiesConfig{OutputDir: "intermediate", SignedBy: "root"}
+	rootIdentity := config.IdentitiesConfig{OutputDir: "root", IsCA: true}
+	intermediateIdentity := config.IdentitiesConfig{OutputDir: "intermediate", SignedBy: "root", IsCA: true}
 	leafIdentity := config.IdentitiesConfig{OutputDir: "leaf", SignedBy: "intermediate"}
 
 	identities := NewIdentityStore()
@@ -173,7 +568,7 @@ func TestCreateOrRetrieveCertificate_ChainExcludesRootFullChainIncludesIntermedi
 		t.Fatalf("unexpected error generating root key: %v", err)
 	}
 	identities.SetPrivateKey("root", rootKey)
-	rootCert, err := createOrRetrieveCertificate("root", rootIdentity, s, identities)
+	rootCert, err := createOrRetrieveCertificate("root", rootIdentity, config.SubjectConfig{}, s, identities)
 	if err != nil {
 		t.Fatalf("unexpected error generating root certificate: %v", err)
 	}
@@ -184,7 +579,7 @@ func TestCreateOrRetrieveCertificate_ChainExcludesRootFullChainIncludesIntermedi
 		t.Fatalf("unexpected error generating intermediate key: %v", err)
 	}
 	identities.SetPrivateKey("intermediate", intermediateKey)
-	intermediateCert, err := createOrRetrieveCertificate("intermediate", intermediateIdentity, s, identities)
+	intermediateCert, err := createOrRetrieveCertificate("intermediate", intermediateIdentity, config.SubjectConfig{}, s, identities)
 	if err != nil {
 		t.Fatalf("unexpected error generating intermediate certificate: %v", err)
 	}
@@ -195,7 +590,7 @@ func TestCreateOrRetrieveCertificate_ChainExcludesRootFullChainIncludesIntermedi
 		t.Fatalf("unexpected error generating leaf key: %v", err)
 	}
 	identities.SetPrivateKey("leaf", leafKey)
-	leafCert, err := createOrRetrieveCertificate("leaf", leafIdentity, s, identities)
+	leafCert, err := createOrRetrieveCertificate("leaf", leafIdentity, config.SubjectConfig{}, s, identities)
 	if err != nil {
 		t.Fatalf("unexpected error generating leaf certificate: %v", err)
 	}
@@ -257,7 +652,7 @@ func TestCreateOrRetrieveCertificate_SignedByMissingSignerKey(t *testing.T) {
 	identities := NewIdentityStore()
 	identities.SetPrivateKey("leaf", mustGeneratePrivateKey(t))
 
-	_, err := createOrRetrieveCertificate("leaf", identity, s, identities)
+	_, err := createOrRetrieveCertificate("leaf", identity, config.SubjectConfig{}, s, identities)
 	if err == nil {
 		t.Fatal("expected error when signer private key is missing, got nil")
 	}
@@ -271,7 +666,7 @@ func TestCreateOrRetrieveCertificate_SignedByMissingSignerCertificate(t *testing
 	identities.SetPrivateKey("leaf", mustGeneratePrivateKey(t))
 	identities.SetPrivateKey("root", mustGeneratePrivateKey(t))
 
-	_, err := createOrRetrieveCertificate("leaf", identity, s, identities)
+	_, err := createOrRetrieveCertificate("leaf", identity, config.SubjectConfig{}, s, identities)
 	if err == nil {
 		t.Fatal("expected error when signer certificate is missing, got nil")
 	}

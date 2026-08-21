@@ -56,7 +56,8 @@ func createOrRetrievePrivateKey(identityKey string, identity config.IdentitiesCo
 }
 
 func createOrRetrieveCertificate(
-	identityKey string, identity config.IdentitiesConfig, store storage.Storage, identities *IdentityStore) (*x509.Certificate, error) {
+	identityKey string, identity config.IdentitiesConfig, defaultSubject config.SubjectConfig,
+	store storage.Storage, identities *IdentityStore) (*x509.Certificate, error) {
 
 	certFile := identity.OutputDir + ".crt"
 	chainFile := identity.OutputDir + ".chain.crt"
@@ -100,7 +101,7 @@ func createOrRetrieveCertificate(
 			}
 		}
 
-		certificate, err = crypto.CreateSignedCertificate(key, signerCert, signerKey)
+		certificate, err = crypto.CreateSignedCertificate(key, signerCert, signerKey, identity, defaultSubject)
 		if err != nil {
 			return nil, err
 		}

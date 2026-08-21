@@ -9,10 +9,29 @@ import (
 	"encoding/pem"
 	"fmt"
 	"math/big"
+	"net"
+	"slices"
 	"time"
+
+	"homelink-utilities/config"
 )
 
 const Certificate = "CERTIFICATE"
+
+const defaultValidityDays = 365
+
+// extKeyUsageByName maps the extended_key_usages config values onto their
+// x509.ExtKeyUsage constants.
+var extKeyUsageByName = map[string]x509.ExtKeyUsage{
+	"server_auth":      x509.ExtKeyUsageServerAuth,
+	"client_auth":      x509.ExtKeyUsageClientAuth,
+	"code_signing":     x509.ExtKeyUsageCodeSigning,
+	"email_protection": x509.ExtKeyUsageEmailProtection,
+	"time_stamping":    x509.ExtKeyUsageTimeStamping,
+	"ocsp_signing":     x509.ExtKeyUsageOCSPSigning,
+}
+
+const supportedExtKeyUsageNames = "server_auth, client_auth, code_signing, email_protection, time_stamping, ocsp_signing"
 
 func ParseCertificate(contents []byte) (*x509.Certificate, error) {
 	block, _ := pem.Decode(contents)
@@ -32,30 +51,133 @@ func ParseCertificate(contents []byte) (*x509.Certificate, error) {
 	return cert, nil
 }
 
-// newCertificateTemplate builds the base x509 template shared by every
-// certificate this package issues, whether self-signed or CA-signed.
-func newCertificateTemplate() *x509.Certificate {
-	return &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject: pkix.Name{
-			Organization: []string{"Example Organization"},
-		},
-		NotBefore:             time.Now(),
-		NotAfter:              time.Now().Add(365 * 24 * time.Hour), // Valid for 1 year
-		KeyUsage:              x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		BasicConstraintsValid: true,
-		IsCA:                  true,
+// newCertificateTemplate builds the base x509 template for identity's
+// certificate, taking its Organization/Country from subject, whether
+// self-signed or CA-signed.
+func newCertificateTemplate(identity config.IdentitiesConfig, subject config.SubjectConfig) (*x509.Certificate, error) {
+	subjectName := pkix.Name{
+		CommonName:         identity.CommonName,
+		SerialNumber:       subject.SerialNumber,
+		Organization:       singleValue(subject.Organization),
+		OrganizationalUnit: singleValue(subject.OrganizationalUnit),
+		Country:            singleValue(subject.Country),
+		Province:           singleValue(subject.Province),
+		Locality:           singleValue(subject.Locality),
+		StreetAddress:      singleValue(subject.StreetAddress),
+		PostalCode:         singleValue(subject.PostalCode),
 	}
+
+	ipAddresses, err := parseIPAddresses(identity.IPAddresses)
+	if err != nil {
+		return nil, err
+	}
+
+	validityDays := identity.ValidityDays
+	if validityDays == 0 {
+		validityDays = defaultValidityDays
+	}
+
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      subjectName,
+		// modern TLS clients validate against SANs, not the Subject CN, so
+		// the common name is also added to the SAN list if not already there.
+		DNSNames:              dnsNamesWithCommonName(identity.CommonName, identity.SubjectAlternativeNames),
+		IPAddresses:           ipAddresses,
+		NotBefore:             time.Now(),
+		NotAfter:              time.Now().Add(time.Duration(validityDays) * 24 * time.Hour),
+		BasicConstraintsValid: true,
+		IsCA:                  identity.IsCA,
+	}
+
+	if identity.IsCA {
+		template.KeyUsage = x509.KeyUsageCertSign | x509.KeyUsageCRLSign
+		if identity.MaxPathLen != nil {
+			template.MaxPathLen = *identity.MaxPathLen
+			template.MaxPathLenZero = *identity.MaxPathLen == 0
+		}
+	} else {
+		template.KeyUsage = x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment
+	}
+
+	// A non-CA identity defaults to server_auth (the prior hardcoded
+	// behavior) if it doesn't specify its own EKUs. A CA identity defaults
+	// to none set at all — an unrestricted CA, the normal case.
+	extendedKeyUsages := identity.ExtendedKeyUsages
+	if len(extendedKeyUsages) == 0 && !identity.IsCA {
+		extendedKeyUsages = []string{"server_auth"}
+	}
+	if len(extendedKeyUsages) > 0 {
+		extKeyUsage, err := parseExtKeyUsages(extendedKeyUsages)
+		if err != nil {
+			return nil, err
+		}
+		template.ExtKeyUsage = extKeyUsage
+	}
+
+	return template, nil
+}
+
+// parseIPAddresses parses each entry in addrs as an IP address for use as an
+// x509.Certificate IP SAN.
+func parseIPAddresses(addrs []string) ([]net.IP, error) {
+	if len(addrs) == 0 {
+		return nil, nil
+	}
+	ips := make([]net.IP, 0, len(addrs))
+	for _, addr := range addrs {
+		ip := net.ParseIP(addr)
+		if ip == nil {
+			return nil, fmt.Errorf("invalid ip_addresses entry %q: not a valid IP address", addr)
+		}
+		ips = append(ips, ip)
+	}
+	return ips, nil
+}
+
+// parseExtKeyUsages resolves each name against extKeyUsageByName.
+func parseExtKeyUsages(names []string) ([]x509.ExtKeyUsage, error) {
+	usages := make([]x509.ExtKeyUsage, 0, len(names))
+	for _, name := range names {
+		usage, ok := extKeyUsageByName[name]
+		if !ok {
+			return nil, fmt.Errorf("invalid extended_key_usages entry %q: supported values are %s", name, supportedExtKeyUsageNames)
+		}
+		usages = append(usages, usage)
+	}
+	return usages, nil
+}
+
+// singleValue wraps s in a single-element slice, or returns nil if s is
+// empty — pkix.Name's DN attributes (Organization, Country, etc.) are
+// multi-valued, but this package only ever sources one value per attribute
+// from config.
+func singleValue(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return []string{s}
+}
+
+// dnsNamesWithCommonName returns dnsNames with commonName included as the
+// first entry, unless it's empty or already present.
+func dnsNamesWithCommonName(commonName string, dnsNames []string) []string {
+	if commonName == "" || slices.Contains(dnsNames, commonName) {
+		return dnsNames
+	}
+	return append([]string{commonName}, dnsNames...)
 }
 
 // CreateSignedCertificate creates a certificate for privateKey's public key,
-// signed by signerKey. If signerCert is nil, the certificate is self-signed
-// (privateKey and signerKey are then expected to be the same key).
-// Otherwise signerCert is used as the parent/issuer, e.g. a CA certificate
-// whose private key is signerKey.
-func CreateSignedCertificate(privateKey *ecdsa.PrivateKey, signerCert *x509.Certificate, signerKey *ecdsa.PrivateKey) (*x509.Certificate, error) {
-	template := newCertificateTemplate()
+// described by identity and subject, signed by signerKey. If signerCert is
+// nil, the certificate is self-signed (privateKey and signerKey are then
+// expected to be the same key). Otherwise signerCert is used as the
+// parent/issuer, e.g. a CA certificate whose private key is signerKey.
+func CreateSignedCertificate(privateKey *ecdsa.PrivateKey, signerCert *x509.Certificate, signerKey *ecdsa.PrivateKey, identity config.IdentitiesConfig, subject config.SubjectConfig) (*x509.Certificate, error) {
+	template, err := newCertificateTemplate(identity, subject)
+	if err != nil {
+		return nil, err
+	}
 
 	parent := signerCert
 	if parent == nil {
@@ -73,12 +195,6 @@ func CreateSignedCertificate(privateKey *ecdsa.PrivateKey, signerCert *x509.Cert
 	}
 
 	return cert, nil
-}
-
-// CreateSelfSignedCertificate creates a certificate for privateKey that is
-// signed by privateKey itself.
-func CreateSelfSignedCertificate(privateKey *ecdsa.PrivateKey) (*x509.Certificate, error) {
-	return CreateSignedCertificate(privateKey, nil, privateKey)
 }
 
 func ConvertCertificateToBytes(cert *x509.Certificate) ([]byte, error) {

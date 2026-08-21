@@ -29,6 +29,7 @@ func run() error {
 	}
 
 	identities := NewIdentityStore()
+	defaultSubject := cfg.Subjects["default"]
 
 	for _, identityKey := range orderedIdentities {
 		identity := cfg.Identities[identityKey]
@@ -41,7 +42,7 @@ func run() error {
 
 		identities.SetPrivateKey(identityKey, key)
 
-		certificate, err := createOrRetrieveCertificate(identityKey, identity, systemStorage, identities)
+		certificate, err := createOrRetrieveCertificate(identityKey, identity, defaultSubject, systemStorage, identities)
 		if err != nil {
 			return err
 		}
