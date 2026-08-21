@@ -11,14 +11,14 @@ import (
 	"homelink-utilities/storage"
 )
 
-func createOrRetrievePrivateKey(identityKey string, identity config.IdentitiesConfig, systemStorage storage.Storage) (*ecdsa.PrivateKey, error) {
+func createOrRetrievePrivateKey(identityKey string, identity config.IdentitiesConfig, store storage.Storage) (*ecdsa.PrivateKey, error) {
 
 	fmt.Printf("Starting with identity: Name=%s CN=%s SANs=%v\n",
 		identityKey, identity.CommonName, identity.SubjectAlternativeNames)
 
 	pemFile := identity.OutputDir + ".pem"
 
-	exists, err := systemStorage.Exists(pemFile)
+	exists, err := store.Exists(pemFile)
 	if err != nil {
 		return nil, err
 	}
@@ -26,7 +26,7 @@ func createOrRetrievePrivateKey(identityKey string, identity config.IdentitiesCo
 	if exists {
 		fmt.Printf("Identity %s already exists, retrieving\n", identityKey)
 
-		file, err := systemStorage.ReadFile(pemFile)
+		file, err := store.ReadFile(pemFile)
 		if err != nil {
 			return nil, err
 		}
@@ -47,7 +47,7 @@ func createOrRetrievePrivateKey(identityKey string, identity config.IdentitiesCo
 	if err != nil {
 		return nil, err
 	}
-	err = systemStorage.WriteFile(pemFile, keyToBytes)
+	err = store.WriteFile(pemFile, keyToBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -56,16 +56,16 @@ func createOrRetrievePrivateKey(identityKey string, identity config.IdentitiesCo
 }
 
 func createOrRetrieveCertificate(
-	identityKey string, identity config.IdentitiesConfig, systemStorage storage.Storage, getPrivateKey func(identityKey string) (*ecdsa.PrivateKey, bool)) (*x509.Certificate, error) {
+	identityKey string, identity config.IdentitiesConfig, store storage.Storage, identities *IdentityStore) (*x509.Certificate, error) {
 
 	certFile := identity.OutputDir + ".crt"
 
-	exists, err := systemStorage.Exists(certFile)
+	exists, err := store.Exists(certFile)
 	if err != nil {
 		return nil, err
 	}
 	if exists {
-		file, err := systemStorage.ReadFile(certFile)
+		file, err := store.ReadFile(certFile)
 		if err != nil {
 			return nil, err
 		}
@@ -78,12 +78,27 @@ func createOrRetrieveCertificate(
 		return certificate, nil
 	}
 
-	key, ok := getPrivateKey(identityKey)
+	key, ok := identities.GetPrivateKey(identityKey)
 	if !ok {
 		return nil, errors.New("private key not found")
 	}
 
-	certificate, err := crypto.CreateSelfSignedCertificate(key)
+	var signerCert *x509.Certificate
+	signerKey := key
+
+	if identity.SignedBy != "" {
+		signerKey, ok = identities.GetPrivateKey(identity.SignedBy)
+		if !ok {
+			return nil, fmt.Errorf("identity %q is signed by %q, but no private key was found for it", identityKey, identity.SignedBy)
+		}
+
+		signerCert, ok = identities.GetCertificate(identity.SignedBy)
+		if !ok {
+			return nil, fmt.Errorf("identity %q is signed by %q, but no certificate was found for it", identityKey, identity.SignedBy)
+		}
+	}
+
+	certificate, err := crypto.CreateSignedCertificate(key, signerCert, signerKey)
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +108,7 @@ func createOrRetrieveCertificate(
 		return nil, err
 	}
 
-	err = systemStorage.WriteFile(certFile, certificatePEMBytes)
+	err = store.WriteFile(certFile, certificatePEMBytes)
 	if err != nil {
 		return nil, err
 	}

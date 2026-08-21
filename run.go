@@ -1,8 +1,6 @@
 package main
 
 import (
-	"crypto/ecdsa"
-	"crypto/x509"
 	"fmt"
 
 	"homelink-utilities/storage"
@@ -30,8 +28,7 @@ func run() error {
 		return err
 	}
 
-	privateKeyMap := make(map[string]*ecdsa.PrivateKey)
-	certificateMap := make(map[string]*x509.Certificate)
+	identities := NewIdentityStore()
 
 	for _, identityKey := range orderedIdentities {
 		identity := cfg.Identities[identityKey]
@@ -41,22 +38,14 @@ func run() error {
 			return err
 		}
 
-		privateKeyMap[identityKey] = key
+		identities.SetPrivateKey(identityKey, key)
 
-		certificate, err := createOrRetrieveCertificate(
-			identityKey,
-			identity,
-			systemStorage,
-			func(identityKey string) (*ecdsa.PrivateKey, bool) {
-				key, ok := privateKeyMap[identityKey]
-				return key, ok
-			})
-
+		certificate, err := createOrRetrieveCertificate(identityKey, identity, systemStorage, identities)
 		if err != nil {
 			return err
 		}
 
-		certificateMap[identityKey] = certificate
+		identities.SetCertificate(identityKey, certificate)
 	}
 
 	for subject, subjectConfig := range cfg.Subjects {

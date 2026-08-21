@@ -5,9 +5,8 @@ import (
 	"testing"
 
 	"homelink-utilities/config"
+	"homelink-utilities/crypto"
 )
-
-func noPrivateKey(string) (*ecdsa.PrivateKey, bool) { return nil, false }
 
 func TestCreateOrRetrievePrivateKey_GeneratesAndPersists(t *testing.T) {
 	s := newMemoryStorage()
@@ -62,9 +61,10 @@ func TestCreateOrRetrieveCertificate_GeneratesAndPersists(t *testing.T) {
 		t.Fatalf("unexpected error generating key: %v", err)
 	}
 
-	cert, err := createOrRetrieveCertificate("leaf", identity, s, func(string) (*ecdsa.PrivateKey, bool) {
-		return key, true
-	})
+	identities := NewIdentityStore()
+	identities.SetPrivateKey("leaf", key)
+
+	cert, err := createOrRetrieveCertificate("leaf", identity, s, identities)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -80,8 +80,81 @@ func TestCreateOrRetrieveCertificate_MissingPrivateKey(t *testing.T) {
 	s := newMemoryStorage()
 	identity := config.IdentitiesConfig{OutputDir: "leaf"}
 
-	_, err := createOrRetrieveCertificate("leaf", identity, s, noPrivateKey)
+	_, err := createOrRetrieveCertificate("leaf", identity, s, NewIdentityStore())
 	if err == nil {
 		t.Fatal("expected error when private key is missing, got nil")
 	}
+}
+
+func TestCreateOrRetrieveCertificate_SignedByAnotherIdentity(t *testing.T) {
+	s := newMemoryStorage()
+
+	rootIdentity := config.IdentitiesConfig{OutputDir: "root"}
+	leafIdentity := config.IdentitiesConfig{OutputDir: "leaf", SignedBy: "root"}
+
+	identities := NewIdentityStore()
+
+	rootKey, err := createOrRetrievePrivateKey("root", rootIdentity, s)
+	if err != nil {
+		t.Fatalf("unexpected error generating root key: %v", err)
+	}
+	identities.SetPrivateKey("root", rootKey)
+
+	rootCert, err := createOrRetrieveCertificate("root", rootIdentity, s, identities)
+	if err != nil {
+		t.Fatalf("unexpected error generating root certificate: %v", err)
+	}
+	identities.SetCertificate("root", rootCert)
+
+	leafKey, err := createOrRetrievePrivateKey("leaf", leafIdentity, s)
+	if err != nil {
+		t.Fatalf("unexpected error generating leaf key: %v", err)
+	}
+	identities.SetPrivateKey("leaf", leafKey)
+
+	leafCert, err := createOrRetrieveCertificate("leaf", leafIdentity, s, identities)
+	if err != nil {
+		t.Fatalf("unexpected error generating leaf certificate: %v", err)
+	}
+
+	if err := leafCert.CheckSignatureFrom(rootCert); err != nil {
+		t.Errorf("expected leaf certificate to be signed by root certificate: %v", err)
+	}
+}
+
+func TestCreateOrRetrieveCertificate_SignedByMissingSignerKey(t *testing.T) {
+	s := newMemoryStorage()
+	identity := config.IdentitiesConfig{OutputDir: "leaf", SignedBy: "root"}
+
+	identities := NewIdentityStore()
+	identities.SetPrivateKey("leaf", mustGeneratePrivateKey(t))
+
+	_, err := createOrRetrieveCertificate("leaf", identity, s, identities)
+	if err == nil {
+		t.Fatal("expected error when signer private key is missing, got nil")
+	}
+}
+
+func TestCreateOrRetrieveCertificate_SignedByMissingSignerCertificate(t *testing.T) {
+	s := newMemoryStorage()
+	identity := config.IdentitiesConfig{OutputDir: "leaf", SignedBy: "root"}
+
+	identities := NewIdentityStore()
+	identities.SetPrivateKey("leaf", mustGeneratePrivateKey(t))
+	identities.SetPrivateKey("root", mustGeneratePrivateKey(t))
+
+	_, err := createOrRetrieveCertificate("leaf", identity, s, identities)
+	if err == nil {
+		t.Fatal("expected error when signer certificate is missing, got nil")
+	}
+}
+
+func mustGeneratePrivateKey(t *testing.T) *ecdsa.PrivateKey {
+	t.Helper()
+
+	key, err := crypto.GeneratePrivateKey()
+	if err != nil {
+		t.Fatalf("unexpected error generating private key: %v", err)
+	}
+	return key
 }
