@@ -32,6 +32,7 @@ func run() error {
 
 	for _, identityKey := range orderedIdentities {
 		identity := cfg.Identities[identityKey]
+		identities.SetMetadata(identityKey, identity)
 
 		key, err := createOrRetrievePrivateKey(identityKey, identity, systemStorage)
 		if err != nil {

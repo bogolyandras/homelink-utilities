@@ -3,14 +3,18 @@ package main
 import (
 	"crypto/ecdsa"
 	"crypto/x509"
+
+	"homelink-utilities/config"
 )
 
-// IdentityStore is an in-memory cache of the private keys and certificates
-// produced while provisioning identities, keyed by identity name. It is
-// populated as identities are processed in topological (signed_by) order,
-// so that when an identity is signed_by another identity, that signer's
-// key and certificate are already available to sign with.
+// IdentityStore is an in-memory cache of the config metadata, private keys,
+// and certificates for identities as they're provisioned, keyed by identity
+// name. It is populated as identities are processed in topological
+// (signed_by) order, so that when an identity is signed_by another
+// identity, that signer's metadata, key, and certificate are already
+// available.
 type IdentityStore struct {
+	metadata     map[string]config.IdentitiesConfig
 	privateKeys  map[string]*ecdsa.PrivateKey
 	certificates map[string]*x509.Certificate
 }
@@ -18,9 +22,23 @@ type IdentityStore struct {
 // NewIdentityStore creates an empty IdentityStore.
 func NewIdentityStore() *IdentityStore {
 	return &IdentityStore{
+		metadata:     make(map[string]config.IdentitiesConfig),
 		privateKeys:  make(map[string]*ecdsa.PrivateKey),
 		certificates: make(map[string]*x509.Certificate),
 	}
+}
+
+// SetMetadata records the config declared for identityKey (its common name,
+// signed_by, etc.), so that later identities in the chain can look up their
+// ancestors' relationships without needing the whole config map passed around.
+func (s *IdentityStore) SetMetadata(identityKey string, identity config.IdentitiesConfig) {
+	s.metadata[identityKey] = identity
+}
+
+// GetMetadata returns the config previously stored for identityKey.
+func (s *IdentityStore) GetMetadata(identityKey string) (config.IdentitiesConfig, bool) {
+	identity, ok := s.metadata[identityKey]
+	return identity, ok
 }
 
 // SetPrivateKey records the private key generated or retrieved for identityKey.

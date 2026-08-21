@@ -1,6 +1,7 @@
 package crypto
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/x509"
@@ -85,4 +86,18 @@ func ConvertCertificateToBytes(cert *x509.Certificate) ([]byte, error) {
 		Type:  Certificate,
 		Bytes: cert.Raw,
 	}), nil
+}
+
+// EncodeCertificateBundle PEM-encodes certs in order and concatenates them
+// into a single bundle, suitable for a chain.crt or fullchain.crt file.
+func EncodeCertificateBundle(certs []*x509.Certificate) ([]byte, error) {
+	var buf bytes.Buffer
+	for _, cert := range certs {
+		b, err := ConvertCertificateToBytes(cert)
+		if err != nil {
+			return nil, err
+		}
+		buf.Write(b)
+	}
+	return buf.Bytes(), nil
 }
