@@ -143,6 +143,27 @@ yet. See "ACME/DNS certificates" below.
   see below) through the full order/authorize/finalize/download sequence.
   Only `dns.Route53DNS` being a stub still blocks Route53-backed
   identities; bunny.net-backed ones should work end-to-end.
+- **`acme.ObtainCertificate` (`acme/issue.go`) presents every
+  authorization's DNS-01 challenge before accepting or waiting on any of
+  them — not one domain fully through the cycle before starting the
+  next.** It's split into `presentAll` → sleep `dnsPropagationDelay`
+  (`5*time.Second`, once total, not once per domain) → `acceptAll` →
+  `waitAllValid` → `cleanUpAll` (deferred, always runs, best-effort). This
+  isn't just an optimization: an order covering both a domain and its
+  wildcard (`"example.com"` + `"*.example.com"`) produces two
+  authorizations whose dns-01 challenges both resolve to the **same**
+  record name (`_acme-challenge.example.com`) but need **different**
+  values — confirmed live against Let's Encrypt staging, two distinct
+  `DNS01RecordValue`s at the identical name. The original one-domain-at-
+  a-time version presented, validated, and *deleted* the first challenge's
+  record before the second's was ever created, so the second one's
+  `AcceptChallenge` raced whatever cached the first record's now-stale
+  value (bunny.net's own `bunnyRecordTTL` — 300s — or an intermediate
+  resolver) instead of ever seeing its own — surfaced as `unauthorized:
+  Incorrect TXT record "<old value>" found`. Presenting everything up
+  front means both records are simultaneously live for however long
+  validation of either takes, which is what `dns.Provider`'s own doc
+  comment already said implementations need to support.
 - **`acme.DirectoryClient` (`acme/directory_client.go`) is a real RFC 8555
   HTTPS client — no longer a stub.** `jws.go`'s `signJWS` builds a
   flattened-JSON-serialization JWS (RFC 7515 §7.2.2) using ES256 (raw
