@@ -286,14 +286,6 @@ identity's staging certificate issues successfully, add
 `"letsencrypt_production"` to its `acme_providers` deliberately (dropping
 `"letsencrypt_staging"` once you no longer need both).
 
-**Issuance is real for `type = "bunny"`.** `acme.DirectoryClient` is a
-working RFC 8555 HTTPS client, manually verified against the real Let's
-Encrypt staging server. `type = "route53"` identities won't work yet —
-`dns.Route53DNS` is still a stub — but everything else in the chain (config
-schema/validation, DNS provider construction, CSR generation, JWS signing,
-nonce handling, and the full order/authorize/finalize/download sequence)
-is real.
-
 ## Usage
 
 ```sh
@@ -313,7 +305,7 @@ subjects processed.
 | `storage/`      | `Storage` interface + filesystem (working), S3 and Bunny (stub) backends |
 | `topsort/`      | Generic DFS-based topological sort with cycle/missing-dependency detection |
 | `dns/`          | `Provider` interface for publishing/removing a TXT record at a name (no ACME knowledge of its own); Bunny backend (working), Route53 backend (stub) |
-| `acme/`         | ACME DNS-01 certificate issuance: order/challenge orchestration is implemented against `Client`/`dns.Provider`; the real ACME HTTP client is a stub (unused by `main`) |
+| `acme/`         | ACME DNS-01 certificate issuance: order/challenge orchestration and the real RFC 8555 HTTP client (`DirectoryClient`), wired into `main` for bunny.net-backed identities |
 
 ## Security note
 
