@@ -23,13 +23,13 @@ const bunnyAPIKeyEnv = "BUNNYNET_API_KEY"
 // from config.toml itself.
 func buildDNSProvider(authenticator config.DNSAuthenticatorConfig) (dns.Provider, error) {
 	switch authenticator.Type {
-	case "bunny":
+	case config.Bunny:
 		apiKey := os.Getenv(bunnyAPIKeyEnv)
 		if apiKey == "" {
 			return nil, fmt.Errorf("bunny dns authenticator: environment variable %q is not set", bunnyAPIKeyEnv)
 		}
 		return &dns.BunnyDNS{APIKey: apiKey}, nil
-	case "route53":
+	case config.Route53:
 		return &dns.Route53DNS{HostedZoneID: authenticator.Route53HostedZoneID}, nil
 	default:
 		// Unreachable: ensureDNSAuthenticatorsValid already rejects
@@ -38,19 +38,18 @@ func buildDNSProvider(authenticator config.DNSAuthenticatorConfig) (dns.Provider
 	}
 }
 
-// acmeDirectoryURL resolves an AcmeProviders entry to its ACME directory
-// endpoint. acmeProvider is assumed valid (one of the three supported
-// names) — ensureAcmeProvidersValid already rejects anything else at
-// config load time. Unlike the directory URL, the account storage path
-// isn't derived here: it's mandatory config (config.AcmeProviderConfig.AccountPath),
-// not a convention this package picks for you — see acmeCAs.get.
-func acmeDirectoryURL(acmeProvider string) string {
+// acmeDirectoryURL resolves an AcmeProvider to its ACME directory endpoint.
+// The account storage path, unlike the directory URL, isn't derived here:
+// it's a mandatory config (config.AcmeProviderConfig.AccountPath), not a
+// convention this package picks for you — see acmeCAs.get.
+func acmeDirectoryURL(acmeProvider config.AcmeProvider) string {
 	switch acmeProvider {
-	case "letsencrypt_production":
+	case config.LetsEncryptProduction:
 		return acme.LetsEncryptProductionDirectory
-	case "zerossl":
+	case config.ZeroSSL:
 		return acme.ZeroSSLDirectory
-	default: // "letsencrypt_staging"
+	default: // config.LetsEncryptStaging; ensureAcmeProvidersValid already
+		// rejects anything else at config load time.
 		return acme.LetsEncryptStagingDirectory
 	}
 }
@@ -83,7 +82,7 @@ func loadZeroSSLEAB() (*acme.ExternalAccountBinding, error) {
 }
 
 // acmeCA bundles the ACME Client and registered Account for one ACME
-// provider (letsencrypt_production/letsencrypt_staging/zerossl).
+// provider (letsencrypt/letsencrypt_staging/zerossl).
 type acmeCA struct {
 	client  acme.Client
 	account *acme.Account
@@ -96,15 +95,15 @@ type acmeCA struct {
 // than each loading/registering its own.
 type acmeCAs struct {
 	store     storage.Storage
-	providers map[string]config.AcmeProviderConfig
-	byName    map[string]*acmeCA
+	providers map[config.AcmeProvider]config.AcmeProviderConfig
+	byName    map[config.AcmeProvider]*acmeCA
 }
 
-func newAcmeCAs(store storage.Storage, providers map[string]config.AcmeProviderConfig) *acmeCAs {
-	return &acmeCAs{store: store, providers: providers, byName: make(map[string]*acmeCA)}
+func newAcmeCAs(store storage.Storage, providers map[config.AcmeProvider]config.AcmeProviderConfig) *acmeCAs {
+	return &acmeCAs{store: store, providers: providers, byName: make(map[config.AcmeProvider]*acmeCA)}
 }
 
-func (c *acmeCAs) get(acmeProvider string) (*acmeCA, error) {
+func (c *acmeCAs) get(acmeProvider config.AcmeProvider) (*acmeCA, error) {
 	if ca, ok := c.byName[acmeProvider]; ok {
 		return ca, nil
 	}
@@ -119,7 +118,7 @@ func (c *acmeCAs) get(acmeProvider string) (*acmeCA, error) {
 
 	client := &acme.DirectoryClient{DirectoryURL: acmeDirectoryURL(acmeProvider)}
 
-	if acmeProvider == "zerossl" {
+	if acmeProvider == config.ZeroSSL {
 		eab, err := loadZeroSSLEAB()
 		if err != nil {
 			return nil, err
@@ -172,7 +171,7 @@ func createOrRetrieveAcmeCertificate(
 	// requires at least one entry whenever DNSAuthenticator is set, rather
 	// than silently defaulting to any particular CA.
 	for _, acmeProvider := range identity.AcmeProviders {
-		if err := createOrRetrieveAcmeCertificateFor(cfg, identityKey, identity, authenticatorConfig, acmeProvider, store, identities, cas); err != nil {
+		if err := createOrRetrieveAcmeCertificateFor(identityKey, identity, authenticatorConfig, acmeProvider, store, identities, cas); err != nil {
 			return err
 		}
 	}
@@ -182,12 +181,11 @@ func createOrRetrieveAcmeCertificate(
 
 // createOrRetrieveAcmeCertificateFor obtains identity's certificate from
 // one specific acmeProvider, see createOrRetrieveAcmeCertificate.
-func createOrRetrieveAcmeCertificateFor(
-	cfg *config.Config, identityKey string, identity config.IdentitiesConfig,
-	authenticatorConfig config.DNSAuthenticatorConfig, acmeProvider string,
+func createOrRetrieveAcmeCertificateFor(identityKey string, identity config.IdentitiesConfig,
+	authenticatorConfig config.DNSAuthenticatorConfig, acmeProvider config.AcmeProvider,
 	store storage.Storage, identities *IdentityStore, cas *acmeCAs) error {
 
-	certFile := identity.OutputDir + ".acme." + acmeProvider + ".crt"
+	certFile := identity.OutputDir + ".acme." + string(acmeProvider) + ".crt"
 
 	exists, err := store.Exists(certFile)
 	if err != nil {

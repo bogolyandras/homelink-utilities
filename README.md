@@ -1,5 +1,7 @@
 # homelink-utilities
 
+[![Test](https://github.com/bogolyandras/homelink-utilities/actions/workflows/test.yml/badge.svg)](https://github.com/bogolyandras/homelink-utilities/actions/workflows/test.yml)
+
 A small Go CLI that generates ECDSA (P-256) private keys and X.509 certificates
 for a set of named "identities" described in `config.toml`, writing the PEM
 output to disk.
@@ -172,7 +174,7 @@ acme_providers    = ["letsencrypt_staging", "zerossl"]
     `signed_by`, so an identity can have both a locally-signed certificate
     and separate ACME one(s).
   - `acme_providers` — which ACME certificate authorities to request
-    certificates from: a list, each entry `"letsencrypt_production"`,
+    certificates from: a list, each entry `"letsencrypt"`,
     `"letsencrypt_staging"`, or `"zerossl"`, no duplicates, each with a
     matching `[acme_providers.<name>]` entry (see below) — a name without
     one is a config error. **Required** (non-empty) whenever
@@ -180,7 +182,7 @@ acme_providers    = ["letsencrypt_staging", "zerossl"]
     explicitly which one(s) it wants (see "ACME configuration" below for
     why). One certificate is requested and written per entry (see
     `output_dir` above), so an identity can hold both a
-    `letsencrypt_production` and a `zerossl` certificate side by side.
+    `letsencrypt` and a `zerossl` certificate side by side.
 - `[dns_authenticators.<name>]` — reusable config for one way to prove
   domain control for ACME DNS-01, referenced by `dns_authenticator` above.
   This is a separate concept from `acme_providers`: it says *how you
@@ -198,7 +200,7 @@ acme_providers    = ["letsencrypt_staging", "zerossl"]
     below for where its credential comes from.
 - `[acme_providers.<name>]` — configures one ACME certificate authority,
   referenced by `acme_providers` above. `<name>` must be one of
-  `"letsencrypt_production"`, `"letsencrypt_staging"`, `"zerossl"`.
+  `"letsencrypt"`, `"letsencrypt_staging"`, `"zerossl"`.
   - `account_path` — base path (no extension), relative to the working
     directory, where this CA's registered account is persisted:
     `<account_path>.pem` (the account private key) and
@@ -235,7 +237,7 @@ so mistakes there cost nothing. The tradeoff is that staging certificates
 chain up to a root browsers and OSes don't trust, so they're only good for
 confirming the DNS-01 flow works end-to-end — not for actual use. Once an
 identity's staging certificate issues successfully, add
-`"letsencrypt_production"` to its `acme_providers` deliberately (dropping
+`"letsencrypt"` to its `acme_providers` deliberately (dropping
 `"letsencrypt_staging"` once you no longer need both).
 
 ## Usage

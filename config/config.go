@@ -1,5 +1,7 @@
 package config
 
+import "slices"
+
 type Config struct {
 	Subjects   map[string]SubjectConfig    `toml:"subjects"`
 	Identities map[string]IdentitiesConfig `toml:"identities"`
@@ -17,12 +19,45 @@ type Config struct {
 	DNSAuthenticators map[string]DNSAuthenticatorConfig `toml:"dns_authenticators"`
 	// AcmeProviders configures each ACME certificate authority this config
 	// requests certificates from — currently just where its registered
-	// account is persisted. Keyed by the CA name identities reference via
-	// IdentitiesConfig.AcmeProviders ("letsencrypt_production",
-	// "letsencrypt_staging", or "zerossl"). An entry here is mandatory for
-	// every CA any identity actually uses — see AcmeProviderConfig and
+	// account is persisted. Keyed by the CA identities reference via
+	// IdentitiesConfig.AcmeProviders. An entry here is mandatory for every
+	// CA any identity actually uses — see AcmeProviderConfig and
 	// ensureAcmeProvidersValid/ensureAcmeReferencesValid (loader.go).
-	AcmeProviders map[string]AcmeProviderConfig `toml:"acme_providers"`
+	AcmeProviders map[AcmeProvider]AcmeProviderConfig `toml:"acme_providers"`
+}
+
+// AcmeProvider identifies one ACME certificate authority this tool knows
+// how to talk to. It's a defined string type rather than a bare string so
+// that Go itself catches a typo'd/misspelled provider name in source code
+// (an unknown *string* compiles fine; an unknown AcmeProvider constant
+// doesn't exist to typo into). This does not replace config validation —
+// config.toml's acme_providers entries still arrive as plain text from
+// TOML and must be checked against Valid() at load time — it only makes
+// the Go code that switches on/compares/maps by provider immune to a
+// literal-string mismatch between files.
+type AcmeProvider string
+
+// The ACME certificate authorities this tool supports. See
+// acme.LetsEncryptProductionDirectory/LetsEncryptStagingDirectory/
+// ZeroSSLDirectory (acme/acme.go) for what each one resolves to.
+const (
+	LetsEncryptProduction AcmeProvider = "letsencrypt"
+	LetsEncryptStaging    AcmeProvider = "letsencrypt_staging"
+	ZeroSSL               AcmeProvider = "zerossl"
+)
+
+// AllAcmeProviders lists every AcmeProvider constant above, in display
+// order. It's the single place that list exists — Valid() and every
+// "supported: ..." validation error message (loader.go) both derive from
+// it, rather than each keeping its own hand-typed copy that could drift
+// out of sync with the constants (which is exactly the kind of mismatch
+// this whole named-type exercise was meant to rule out). Adding, removing,
+// or renaming a supported CA means editing this slice and nowhere else.
+var AllAcmeProviders = []AcmeProvider{LetsEncryptProduction, LetsEncryptStaging, ZeroSSL}
+
+// Valid reports whether p is one of AllAcmeProviders.
+func (p AcmeProvider) Valid() bool {
+	return slices.Contains(AllAcmeProviders, p)
 }
 
 // AcmeProviderConfig configures one ACME certificate authority: where its
@@ -40,6 +75,30 @@ type AcmeProviderConfig struct {
 	AccountPath string `toml:"account_path"`
 }
 
+// DNSProviderType identifies which DNS backend a [dns_authenticators.<name>]
+// entry authenticates to. Same rationale as AcmeProvider: a defined string
+// type so Go itself catches a typo'd/misspelled backend name in source
+// code — config.toml's "type" field still arrives as plain text and must
+// be checked against Valid() at load time; this only protects the Go code
+// that switches on/compares it afterward.
+type DNSProviderType string
+
+// The DNS backends this tool supports authenticating to.
+const (
+	Bunny   DNSProviderType = "bunny"
+	Route53 DNSProviderType = "route53"
+)
+
+// AllDNSProviderTypes lists every DNSProviderType constant above, in
+// display order — see AllAcmeProviders for why this exists instead of a
+// hand-typed string list.
+var AllDNSProviderTypes = []DNSProviderType{Bunny, Route53}
+
+// Valid reports whether t is one of AllDNSProviderTypes.
+func (t DNSProviderType) Valid() bool {
+	return slices.Contains(AllDNSProviderTypes, t)
+}
+
 // DNSAuthenticatorConfig describes one way to satisfy an ACME DNS-01
 // challenge: which DNS backend publishes the "_acme-challenge" TXT record,
 // and which zone it's authorized to manage. Credentials are deliberately
@@ -49,8 +108,8 @@ type AcmeProviderConfig struct {
 // since config.toml is plausibly checked into version control alongside
 // everything else in this repo.
 type DNSAuthenticatorConfig struct {
-	// Type selects the DNS backend: "bunny" or "route53".
-	Type string `toml:"type"`
+	// Type selects the DNS backend.
+	Type DNSProviderType `toml:"type"`
 	// Domain is the DNS zone (or subdomain) this authenticator is
 	// authorized to manage records under. Every identity referencing it
 	// must have a common_name/SAN within Domain — checked at config load
@@ -59,7 +118,7 @@ type DNSAuthenticatorConfig struct {
 	// order time.
 	Domain string `toml:"domain"`
 	// Route53HostedZoneID is the AWS Route53 hosted zone ID that owns
-	// Domain (Type == "route53" only). AWS credentials themselves come from
+	// Domain (Type == Route53 only). AWS credentials themselves come from
 	// the environment/standard AWS config, not from this file.
 	Route53HostedZoneID string `toml:"route53_hosted_zone_id"`
 }
@@ -127,18 +186,18 @@ type IdentitiesConfig struct {
 	DNSAuthenticator string `toml:"dns_authenticator"`
 	// AcmeProviders lists which ACME certificate authorities to request a
 	// certificate from, using DNSAuthenticator to prove domain control for
-	// each: any of "letsencrypt_production", "letsencrypt_staging",
-	// "zerossl", no duplicates, each with a matching
-	// [acme_providers.<name>] entry in Config.AcmeProviders — a name
-	// without one is a config error, not a default. Required (non-empty)
-	// whenever DNSAuthenticator is set — deliberately no default CA, so a
-	// config always says explicitly which one(s) it wants rather than
-	// silently landing on a particular choice. One certificate is
-	// requested and written per entry (see createOrRetrieveAcmeCertificate),
-	// so an identity can hold both a letsencrypt_production and a zerossl
-	// certificate side by side. Consider listing "letsencrypt_staging"
-	// while proving out a new dns_authenticator — much higher rate limits
-	// and certificates browsers don't trust — before adding
-	// "letsencrypt_production" once it's known-good.
-	AcmeProviders []string `toml:"acme_providers"`
+	// each: any of AcmeProvider's defined constants, no duplicates, each
+	// with a matching [acme_providers.<name>] entry in Config.AcmeProviders
+	// — a name without one is a config error, not a default. Required
+	// (non-empty) whenever DNSAuthenticator is set — deliberately no
+	// default CA, so a config always says explicitly which one(s) it wants
+	// rather than silently landing on a particular choice. One certificate
+	// is requested and written per entry (see
+	// createOrRetrieveAcmeCertificate), so an identity can hold both a
+	// LetsEncryptProduction and a ZeroSSL certificate side by side.
+	// Consider listing LetsEncryptStaging while proving out a new
+	// dns_authenticator — much higher rate limits and certificates
+	// browsers don't trust — before adding LetsEncryptProduction once it's
+	// known-good.
+	AcmeProviders []AcmeProvider `toml:"acme_providers"`
 }

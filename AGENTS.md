@@ -35,6 +35,28 @@ what's real, what's tested, and how.
   logged inline, except in `main.go`, which uses `log.Fatal` for the
   top-level failure.
 - All interfaces implementations with `var _ Interface = (*Impl)(nil)`.
+- **A config value with a fixed set of valid options gets a defined string
+  type + constants, not a bare `string`** — the user's explicit preference,
+  not just a style nit. `config.AcmeProvider`/`config.DNSProviderType`
+  (`config/config.go`) are the pattern to copy: a `type X string`, its
+  valid values as `const`s, an `AllX = []X{...}` slice listing them once,
+  and a `func (x X) Valid() bool { return slices.Contains(AllX, x) }`
+  method — every other place that needs "is this valid" or "what are the
+  valid values" (validation error text in `config/loader.go`'s
+  `quotedNames` helper, `switch` statements in `acme_provision.go`)
+  derives from `AllX` rather than re-listing the values. This doesn't
+  replace runtime config validation — a TOML string is still just text
+  until `Valid()` checks it — the payoff is entirely on the Go side: a
+  typo'd constant *name* in source (`config.LetsEncrypStaging`) is a
+  compile error instead of a silently-wrong string literal, and
+  `switch`es over the type become checkable for exhaustiveness. Before
+  `AllX` existed, `DNSAuthenticatorConfig.Type`/`IdentitiesConfig.AcmeProviders`
+  were bare `string`/`[]string`, and the "supported: ..." error text was a
+  separate hand-typed copy of the same values `Valid()`'s switch already
+  listed — two spellings of one fact, kept in sync only by whoever
+  remembered to. `AllX` collapses that back to one. Reach for this pattern
+  proactively for the next config field shaped like "one of a known
+  handful of strings," rather than waiting to be asked.
 
 ## Things to know before changing behavior
 

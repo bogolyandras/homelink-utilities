@@ -86,36 +86,34 @@ func ensureSubjectReferencesExist(c *Config) error {
 	return nil
 }
 
-const supportedDNSAuthenticatorTypes = `"bunny", "route53"`
-
-var supportedAcmeProviders = map[string]bool{
-	"letsencrypt_staging":    true,
-	"letsencrypt_production": true,
-	"zerossl":                true,
+// quotedNames formats items — AllAcmeProviders/AllDNSProviderTypes, or any
+// ~string-typed slice — as a comma-separated, individually-quoted list for
+// "supported: ..." validation error messages, e.g. `"a", "b", "c"`. Always
+// derived from the actual constants (see AllAcmeProviders' doc) rather
+// than a hand-typed copy, so the two can't drift apart.
+func quotedNames[T ~string](items []T) string {
+	quoted := make([]string, len(items))
+	for i, item := range items {
+		quoted[i] = fmt.Sprintf("%q", item)
+	}
+	return strings.Join(quoted, ", ")
 }
-
-const supportedAcmeProviderNames = `"letsencrypt_production", "letsencrypt_staging", "zerossl"`
 
 // ensureDNSAuthenticatorsValid checks that every [dns_authenticators.<name>]
 // entry is internally consistent: a known Type, a non-empty Domain, and
-// whatever extra field its Type requires (Route53HostedZoneID for
-// "route53"; "bunny" needs nothing else here since its credential comes
-// from the environment at use time, not from config).
+// whatever extra field its Type requires (Route53HostedZoneID for Route53;
+// Bunny needs nothing else here since its credential comes from the
+// environment at use time, not from config).
 func ensureDNSAuthenticatorsValid(c *Config) error {
 	for name, authenticator := range c.DNSAuthenticators {
 		if authenticator.Domain == "" {
 			return fmt.Errorf("dns authenticator %q has an empty domain", name)
 		}
-		switch authenticator.Type {
-		case "bunny":
-			// No additional required fields: the API key always comes from
-			// the fixed BUNNYNET_API_KEY environment variable, not config.
-		case "route53":
-			if authenticator.Route53HostedZoneID == "" {
-				return fmt.Errorf("dns authenticator %q has type \"route53\" but no route53_hosted_zone_id", name)
-			}
-		default:
-			return fmt.Errorf("dns authenticator %q has unknown type %q (supported: %s)", name, authenticator.Type, supportedDNSAuthenticatorTypes)
+		if !authenticator.Type.Valid() {
+			return fmt.Errorf("dns authenticator %q has unknown type %q (supported: %s)", name, authenticator.Type, quotedNames(AllDNSProviderTypes))
+		}
+		if authenticator.Type == Route53 && authenticator.Route53HostedZoneID == "" {
+			return fmt.Errorf("dns authenticator %q has type \"route53\" but no route53_hosted_zone_id", name)
 		}
 	}
 
@@ -129,8 +127,8 @@ func ensureDNSAuthenticatorsValid(c *Config) error {
 // as much a config error as a missing one.
 func ensureAcmeProvidersValid(c *Config) error {
 	for name, provider := range c.AcmeProviders {
-		if !supportedAcmeProviders[name] {
-			return fmt.Errorf("acme provider %q is not a supported CA (supported: %s)", name, supportedAcmeProviderNames)
+		if !name.Valid() {
+			return fmt.Errorf("acme provider %q is not a supported CA (supported: %s)", name, quotedNames(AllAcmeProviders))
 		}
 		if provider.AccountPath == "" {
 			return fmt.Errorf("acme provider %q has an empty account_path", name)
@@ -161,11 +159,14 @@ func ensureAcmeReferencesValid(c *Config) error {
 		}
 
 		if len(identity.AcmeProviders) == 0 {
-			return fmt.Errorf("identity %q sets dns_authenticator but has no acme_providers (supported: %s)", key, supportedAcmeProviderNames)
+			return fmt.Errorf("identity %q sets dns_authenticator but has no acme_providers (supported: %s)", key, quotedNames(AllAcmeProviders))
 		}
 
-		seenAcmeProviders := make(map[string]bool, len(identity.AcmeProviders))
+		seenAcmeProviders := make(map[AcmeProvider]bool, len(identity.AcmeProviders))
 		for _, acmeProvider := range identity.AcmeProviders {
+			if !acmeProvider.Valid() {
+				return fmt.Errorf("identity %q has unknown acme_providers entry %q (supported: %s)", key, acmeProvider, quotedNames(AllAcmeProviders))
+			}
 			if _, ok := c.AcmeProviders[acmeProvider]; !ok {
 				return fmt.Errorf("identity %q references acme provider %q, which has no [acme_providers.%s] entry (account_path is required — see AGENTS.md/README.md)", key, acmeProvider, acmeProvider)
 			}
