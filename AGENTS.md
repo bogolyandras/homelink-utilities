@@ -11,8 +11,8 @@
 ## Project shape
 
 Go module `homelink-utilities`, Go 1.26. `main.go` just calls `run()`
-(`run.go`), which reads `config.toml` (`config_loader.go`), topologically
-sorts identities by their `signed_by` field (`topsort/`, via
+(`run.go`), which reads `config.toml` (`config.ReadConfig`, `config/loader.go`),
+topologically sorts identities by their `signed_by` field (`topsort/`, via
 `identity_order.go`), then for each identity, in that order, generates or
 loads an ECDSA P-256 key and an X.509 certificate signed by its `signed_by`
 parent — or self-signed if it has none (`provision.go` + `crypto/`),
@@ -22,9 +22,12 @@ identity's config metadata, private key, and certificate are cached in
 identity can look up an ancestor's `signed_by`/key/cert without needing the
 whole config map passed around. See `README.md` for the full data flow.
 
-`acme/` and `dns/` are a separate, not-yet-wired-in skeleton for obtaining
-certificates from an ACME server (e.g. Let's Encrypt) via DNS-01, alongside
-the local-CA issuance above — see "ACME/DNS skeleton" below.
+`acme/` and `dns/` obtain additional publicly-trusted certificates from an
+ACME server (e.g. Let's Encrypt) via DNS-01, alongside the local-CA issuance
+above — wired into `run()` (`acme_provision.go`) for any identity that sets
+`dns_authenticator`. See "ACME/DNS certificates" below; note that issuance
+doesn't actually succeed yet, since `acme.DirectoryClient` — the real RFC
+8555 HTTPS client — is still a stub.
 
 ## Conventions observed in this codebase
 
@@ -60,8 +63,8 @@ the local-CA issuance above — see "ACME/DNS skeleton" below.
   `common_name` is additionally appended to the SAN list if not already
   present (`dnsNamesWithCommonName`), since clients validate SANs, not the
   Subject CN.
-- `resolveSubject` (`config_loader.go`) picks the `config.SubjectConfig` a
-  given identity uses: `cfg.Subjects[identity.SubjectReference]`, or
+- `config.ResolveSubject` (`config/loader.go`) picks the `config.SubjectConfig`
+  a given identity uses: `cfg.Subjects[identity.SubjectReference]`, or
   `cfg.Subjects["default"]` if `SubjectReference` is empty. `run.go` calls
   it per identity, inside the provisioning loop, and passes the result as
   the `subject` argument to `createOrRetrieveCertificate`. A missing
@@ -99,10 +102,48 @@ the local-CA issuance above — see "ACME/DNS skeleton" below.
   has no effect on an identity whose `.crt` already exists. Delete the
   `.crt` (the `.pem` key can stay) to force reissuance.
 
-## ACME/DNS skeleton (`acme/`, `dns/`)
+## ACME/DNS certificates (`acme/`, `dns/`, `acme_provision.go`)
 
-- Not called from `main`/`run()` yet — this is scaffolding for a future
-  DNS-01 certificate flow, not an active code path.
+- **Two independent config concepts, not one.** `dns_authenticator` says
+  *how domain control is proven* (which DNS backend + credential publishes
+  the `_acme-challenge` record); `acme_providers` says *which CA(s) issue
+  the certificate* (Let's Encrypt production/staging, and/or ZeroSSL).
+  They're orthogonal — the same DNS authenticator can be reused by
+  identities that pick different (or multiple) ACME providers, and nothing
+  about proving domain control via bunny.net or Route53 has anything to do
+  with which CA is asked to sign afterwards. Don't conflate them back into
+  one setting.
+- **`acme_providers` is a list — an identity can hold certificates from
+  more than one CA at once, and there is no default CA.**
+  `IdentitiesConfig.AcmeProviders []string` is required (non-empty)
+  whenever `dns_authenticator` is set — `ensureAcmeReferencesValid` errors
+  at config load time rather than silently picking a CA, and also rejects
+  unknown entries and duplicates within one identity's list.
+  `createOrRetrieveAcmeCertificate` (`acme_provision.go`) loops the list
+  and calls `createOrRetrieveAcmeCertificateFor` once per entry, each
+  producing its own `<output_dir>.acme.<provider>.crt` (see "Output file"
+  below) — the same `dns_authenticator`/`dns.Provider` is reused for every
+  entry (built once per identity, not once per provider), since it's the
+  DNS credential that's shared, not the CA.
+- **Wired into `run()`, but issuance doesn't work yet.** For each identity
+  with `dns_authenticator` set, `run.go` calls
+  `createOrRetrieveAcmeCertificate` (`acme_provision.go`) after the
+  local-CA flow — independent of and alongside it, not instead of it. That
+  function builds a `dns.Provider` from the referenced
+  `[dns_authenticators.<name>]` entry, and for each of the identity's
+  `acme_providers`, gets/creates an `*acme.Account` for it (cached per ACME
+  provider for the run — see `acmeCAs`), builds a CSR from the identity's
+  already-generated key (`crypto.CreateCertificateSigningRequest`, shared
+  across every provider in the list since it doesn't depend on the CA),
+  and calls `acme.ObtainCertificate`. This will actually fail every time
+  right now:
+  `acme.DirectoryClient.RegisterAccount` (the first thing
+  `LoadOrCreateAccount` calls for a not-yet-registered account) returns
+  `"not implemented yet"`, so `run()` errors out at that point for any
+  identity requesting an ACME certificate. Nothing about the wiring is
+  hypothetical, though — the moment `DirectoryClient` is a real RFC 8555
+  client, this starts working with no changes to `run.go`/
+  `acme_provision.go`.
 - What's real: `dns.Provider` (`dns/dns.go`) — the interface, no working
   backend; `dns.BunnyDNS` (`dns/bunny_dns.go`) — a full bunny.net DNS
   backend (see below); `acme.KeyAuthorization`/`acme.DNS01RecordValue`
@@ -185,6 +226,48 @@ the local-CA issuance above — see "ACME/DNS skeleton" below.
   encode whatever `DeleteTXTRecord` needs to reconstruct the exact record
   set for a Route53 `DELETE` change — unlike bunny.net, which hands back a
   real ID.
+- **Config schema** (`config/config.go`): `[dns_authenticators.<name>]`
+  (`config.DNSAuthenticatorConfig`) is a reusable named entry, like
+  `[subjects.<name>]`, describing one way to solve DNS-01 — `type`
+  (`"bunny"` or `"route53"`), `domain` (the zone it's authorized for), and
+  `route53_hosted_zone_id` (`type = "route53"` only; bunny.net needs
+  nothing else here, see "Credentials" below). An identity opts into one
+  or more *additional* ACME-issued certificates — alongside, not instead
+  of, whatever `signed_by`/self-signing produces — via two new
+  `IdentitiesConfig` fields: `dns_authenticator` (names the
+  `[dns_authenticators.<name>]` entry; empty means no ACME certificate at
+  all) and `acme_providers` (`[]string`, each
+  `"letsencrypt_production"` / `"letsencrypt_staging"` / `"zerossl"`,
+  required and non-empty whenever `dns_authenticator` is set — no default
+  CA; a config must say explicitly which one(s) it wants).
+  `config/loader.go`'s `ensureDNSAuthenticatorsValid` and
+  `ensureAcmeReferencesValid` catch, at load time rather than at ACME order
+  time: an unknown DNS authenticator type, a missing
+  `route53_hosted_zone_id`, an identity referencing a nonexistent DNS
+  authenticator, `dns_authenticator` set with empty `acme_providers`, an
+  unrecognized or duplicated `acme_providers` entry, and an identity whose
+  `common_name`/SANs fall outside the referenced DNS authenticator's
+  `domain`.
+- **Credentials never live in `config.toml`.** The bunny.net account API
+  key is always read from the fixed `BUNNYNET_API_KEY` environment
+  variable (`bunnyAPIKeyEnv` const, `buildDNSProvider` in
+  `acme_provision.go`) — there is deliberately no config field to name a
+  different variable or embed the key itself. ZeroSSL's EAB credentials
+  (`loadZeroSSLEAB`, env vars `ZEROSSL_EAB_KID`/`ZEROSSL_EAB_HMAC_KEY`, the
+  latter base64url-encoded same as ZeroSSL hands it out) are likewise
+  read from the environment at the point a certificate is actually
+  requested. Route53 credentials come from the standard AWS credential
+  chain, which `dns.Route53DNS` will use once implemented; nothing
+  route53-specific is read from the environment by this package itself.
+- **Output file**: each of an identity's ACME certificates is written to
+  `<output_dir>.acme.<provider>.crt` (e.g.
+  `certs/leaf.acme.letsencrypt_production.crt`) — the full chain
+  `acme.ObtainCertificate` returns as-is (ACME servers hand back
+  leaf+intermediates together, unlike this tool's own CA flow, which
+  builds `.chain.crt`/`.fullchain.crt` itself). Like `.crt` for the
+  local-CA flow, an existing `.acme.<provider>.crt` is left alone rather
+  than re-requested — there's no automatic renewal; delete the file to
+  force reissuance for that provider.
 
 ## Sensitive files — do not read or print contents
 

@@ -1,12 +1,10 @@
-package main
+package config
 
 import (
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"homelink-utilities/config"
 )
 
 func writeTempConfig(t *testing.T, contents string) string {
@@ -34,9 +32,9 @@ organization = "Acme"
 country = "US"
 `)
 
-	cfg, err := loadConfig(path)
+	cfg, err := LoadConfig(path)
 	if err != nil {
-		t.Fatalf("loadConfig() unexpected error: %v", err)
+		t.Fatalf("LoadConfig() unexpected error: %v", err)
 	}
 
 	if len(cfg.Identities) != 2 {
@@ -48,7 +46,7 @@ country = "US"
 }
 
 func TestLoadConfig_MissingFile(t *testing.T) {
-	_, err := loadConfig(filepath.Join(t.TempDir(), "missing.toml"))
+	_, err := LoadConfig(filepath.Join(t.TempDir(), "missing.toml"))
 	if err == nil {
 		t.Fatal("expected error for missing file, got nil")
 	}
@@ -57,7 +55,7 @@ func TestLoadConfig_MissingFile(t *testing.T) {
 func TestLoadConfig_InvalidTOML(t *testing.T) {
 	path := writeTempConfig(t, `not valid toml [[[`)
 
-	_, err := loadConfig(path)
+	_, err := LoadConfig(path)
 	if err == nil {
 		t.Fatal("expected error for invalid TOML, got nil")
 	}
@@ -74,7 +72,7 @@ common_name = "B"
 output_dir = "same"
 `)
 
-	_, err := loadConfig(path)
+	_, err := LoadConfig(path)
 	if err == nil {
 		t.Fatal("expected error for clashing output dirs, got nil")
 	}
@@ -94,7 +92,7 @@ subject_reference = "engineering"
 organization = "Acme"
 `)
 
-	_, err := loadConfig(path)
+	_, err := LoadConfig(path)
 	if err == nil {
 		t.Fatal("expected error for unknown subject_reference, got nil")
 	}
@@ -106,28 +104,28 @@ organization = "Acme"
 func TestEnsureSubjectReferencesExist(t *testing.T) {
 	tests := []struct {
 		name    string
-		cfg     config.Config
+		cfg     Config
 		wantErr bool
 	}{
 		{
 			name: "no reference, no default needed",
-			cfg: config.Config{
-				Identities: map[string]config.IdentitiesConfig{"a": {}},
+			cfg: Config{
+				Identities: map[string]IdentitiesConfig{"a": {}},
 			},
 			wantErr: false,
 		},
 		{
 			name: "reference to an existing subject",
-			cfg: config.Config{
-				Subjects:   map[string]config.SubjectConfig{"engineering": {Organization: "Eng"}},
-				Identities: map[string]config.IdentitiesConfig{"a": {SubjectReference: "engineering"}},
+			cfg: Config{
+				Subjects:   map[string]SubjectConfig{"engineering": {Organization: "Eng"}},
+				Identities: map[string]IdentitiesConfig{"a": {SubjectReference: "engineering"}},
 			},
 			wantErr: false,
 		},
 		{
 			name: "reference to a missing subject",
-			cfg: config.Config{
-				Identities: map[string]config.IdentitiesConfig{"a": {SubjectReference: "engineering"}},
+			cfg: Config{
+				Identities: map[string]IdentitiesConfig{"a": {SubjectReference: "engineering"}},
 			},
 			wantErr: true,
 		},
@@ -144,30 +142,30 @@ func TestEnsureSubjectReferencesExist(t *testing.T) {
 }
 
 func TestResolveSubject(t *testing.T) {
-	cfg := &config.Config{
-		Subjects: map[string]config.SubjectConfig{
+	cfg := &Config{
+		Subjects: map[string]SubjectConfig{
 			"default":     {Organization: "Homelink"},
 			"engineering": {Organization: "Homelink Eng"},
 		},
 	}
 
 	t.Run("empty reference falls back to default", func(t *testing.T) {
-		got := resolveSubject(cfg, config.IdentitiesConfig{})
+		got := ResolveSubject(cfg, IdentitiesConfig{})
 		if got.Organization != "Homelink" {
 			t.Errorf("expected default subject, got %+v", got)
 		}
 	})
 
 	t.Run("explicit reference is honored", func(t *testing.T) {
-		got := resolveSubject(cfg, config.IdentitiesConfig{SubjectReference: "engineering"})
+		got := ResolveSubject(cfg, IdentitiesConfig{SubjectReference: "engineering"})
 		if got.Organization != "Homelink Eng" {
 			t.Errorf("expected engineering subject, got %+v", got)
 		}
 	})
 
 	t.Run("missing default yields the zero value", func(t *testing.T) {
-		got := resolveSubject(&config.Config{}, config.IdentitiesConfig{})
-		if got != (config.SubjectConfig{}) {
+		got := ResolveSubject(&Config{}, IdentitiesConfig{})
+		if got != (SubjectConfig{}) {
 			t.Errorf("expected zero-value subject, got %+v", got)
 		}
 	})
@@ -176,13 +174,13 @@ func TestResolveSubject(t *testing.T) {
 func TestEnsureNoClashWithOutputDirectories(t *testing.T) {
 	tests := []struct {
 		name    string
-		cfg     config.Config
+		cfg     Config
 		wantErr bool
 	}{
 		{
 			name: "no clash",
-			cfg: config.Config{
-				Identities: map[string]config.IdentitiesConfig{
+			cfg: Config{
+				Identities: map[string]IdentitiesConfig{
 					"a": {OutputDir: "dir-a"},
 					"b": {OutputDir: "dir-b"},
 				},
@@ -191,8 +189,8 @@ func TestEnsureNoClashWithOutputDirectories(t *testing.T) {
 		},
 		{
 			name: "clash",
-			cfg: config.Config{
-				Identities: map[string]config.IdentitiesConfig{
+			cfg: Config{
+				Identities: map[string]IdentitiesConfig{
 					"a": {OutputDir: "dir"},
 					"b": {OutputDir: "dir"},
 				},
@@ -201,8 +199,8 @@ func TestEnsureNoClashWithOutputDirectories(t *testing.T) {
 		},
 		{
 			name: "empty output dir",
-			cfg: config.Config{
-				Identities: map[string]config.IdentitiesConfig{
+			cfg: Config{
+				Identities: map[string]IdentitiesConfig{
 					"a": {OutputDir: ""},
 				},
 			},

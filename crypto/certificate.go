@@ -220,6 +220,31 @@ func CreateSignedCertificate(privateKey *ecdsa.PrivateKey, signerCert *x509.Cert
 	return cert, nil
 }
 
+// CreateCertificateSigningRequest builds a DER-encoded PKCS#10 CSR for
+// privateKey's public key, carrying identity's CommonName/SANs/IP
+// addresses — for requesting a certificate from an external CA (e.g. an
+// ACME server's FinalizeOrder), as opposed to CreateSignedCertificate,
+// which issues one directly against this tool's own CA.
+func CreateCertificateSigningRequest(privateKey *ecdsa.PrivateKey, identity config.IdentitiesConfig) ([]byte, error) {
+	ipAddresses, err := parseIPAddresses(identity.IPAddresses)
+	if err != nil {
+		return nil, err
+	}
+
+	template := &x509.CertificateRequest{
+		Subject:     pkix.Name{CommonName: identity.CommonName},
+		DNSNames:    dnsNamesWithCommonName(identity.CommonName, identity.SubjectAlternativeNames),
+		IPAddresses: ipAddresses,
+	}
+
+	csr, err := x509.CreateCertificateRequest(rand.Reader, template, privateKey)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create certificate signing request: %w", err)
+	}
+
+	return csr, nil
+}
+
 func ConvertCertificateToBytes(cert *x509.Certificate) ([]byte, error) {
 	return pem.EncodeToMemory(&pem.Block{
 		Type:  Certificate,

@@ -3,6 +3,42 @@ package config
 type Config struct {
 	Subjects   map[string]SubjectConfig    `toml:"subjects"`
 	Identities map[string]IdentitiesConfig `toml:"identities"`
+	// DNSAuthenticators names the ways this config can authenticate to a
+	// DNS backend to satisfy an ACME DNS-01 challenge (which backend +
+	// zone), analogous to Subjects — a reusable named entry an identity
+	// opts into via IdentitiesConfig.DNSAuthenticator, rather than
+	// repeating the DNS backend config on every identity that wants a
+	// certificate from the same zone. This is deliberately a separate
+	// concept from which ACME CA issues the certificate (see
+	// IdentitiesConfig.AcmeProviders): a DNS authenticator only proves
+	// domain control, it has no opinion on who signs the resulting
+	// certificate, and the same one can be reused across identities that
+	// pick different ACME providers.
+	DNSAuthenticators map[string]DNSAuthenticatorConfig `toml:"dns_authenticators"`
+}
+
+// DNSAuthenticatorConfig describes one way to satisfy an ACME DNS-01
+// challenge: which DNS backend publishes the "_acme-challenge" TXT record,
+// and which zone it's authorized to manage. Credentials are deliberately
+// not stored here — they come from the environment (bunny.net's API key is
+// always read from the BUNNYNET_API_KEY environment variable, see
+// buildDNSProvider) or, for Route53, the standard AWS credential chain —
+// since config.toml is plausibly checked into version control alongside
+// everything else in this repo.
+type DNSAuthenticatorConfig struct {
+	// Type selects the DNS backend: "bunny" or "route53".
+	Type string `toml:"type"`
+	// Domain is the DNS zone (or subdomain) this authenticator is
+	// authorized to manage records under. Every identity referencing it
+	// must have a common_name/SAN within Domain — checked at config load
+	// time, so a typo'd dns_authenticator reference or a domain outside
+	// the zone a credential actually covers fails fast rather than at ACME
+	// order time.
+	Domain string `toml:"domain"`
+	// Route53HostedZoneID is the AWS Route53 hosted zone ID that owns
+	// Domain (Type == "route53" only). AWS credentials themselves come from
+	// the environment/standard AWS config, not from this file.
+	Route53HostedZoneID string `toml:"route53_hosted_zone_id"`
 }
 
 // SubjectConfig carries the X.501 Distinguished Name attributes applied to
@@ -54,4 +90,29 @@ type IdentitiesConfig struct {
 	// means unconstrained; 0 means this CA may only sign leaf/end-entity
 	// certificates, not further CAs.
 	MaxPathLen *int `toml:"max_path_len"`
+	// DNSAuthenticator names a [dns_authenticators.<name>] entry this
+	// identity should use to prove domain control for one or more
+	// additional, publicly-trusted ACME certificates — alongside, not
+	// instead of, the certificate SignedBy (or self-signing) produces.
+	// Empty (the default) means no ACME certificate is requested for this
+	// identity. This is independent of SignedBy: an identity can be both
+	// locally CA-signed and separately ACME-issued, each producing its own
+	// output file. DNSAuthenticator only says how domain control is
+	// proven — which CA(s) actually issue the certificate is
+	// AcmeProviders, a separate choice.
+	DNSAuthenticator string `toml:"dns_authenticator"`
+	// AcmeProviders lists which ACME certificate authorities to request a
+	// certificate from, using DNSAuthenticator to prove domain control for
+	// each: any of "letsencrypt_production", "letsencrypt_staging",
+	// "zerossl", no duplicates. Required (non-empty) whenever
+	// DNSAuthenticator is set — deliberately no default CA, so a config
+	// always says explicitly which one(s) it wants rather than silently
+	// landing on a particular choice. One certificate is requested and
+	// written per entry (see createOrRetrieveAcmeCertificate), so an
+	// identity can hold both a letsencrypt_production and a zerossl
+	// certificate side by side. Consider listing "letsencrypt_staging"
+	// while proving out a new dns_authenticator — much higher rate limits
+	// and certificates browsers don't trust — before adding
+	// "letsencrypt_production" once it's known-good.
+	AcmeProviders []string `toml:"acme_providers"`
 }

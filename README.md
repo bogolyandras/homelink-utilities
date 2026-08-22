@@ -51,13 +51,16 @@ output to disk.
    `S3Storage` and `BunnyStorage` are stubs (`storage/s3_storage.go`,
    `storage/bunny_storage.go`) that return "not implemented yet".
 
-## ACME DNS-01 (skeleton — not yet wired into `main`)
+## ACME DNS-01 (wired in — issuance still pending `DirectoryClient`)
 
-`acme/` and `dns/` lay out how this tool will obtain publicly-trusted
-certificates from an ACME server (Let's Encrypt, ZeroSSL) via DNS-01
-validation, alongside the local CA issuance above. Neither package is
-called from `run()` yet — see `AGENTS.md` for exactly what's real versus
-stubbed.
+`acme/` and `dns/` obtain publicly-trusted certificates from an ACME server
+(Let's Encrypt, ZeroSSL) via DNS-01 validation, alongside — not instead of
+— the local CA issuance above. This is called from `run()`
+(`acme_provision.go`) for any identity that sets `dns_authenticator` (see
+"ACME configuration" below), but issuance doesn't actually succeed yet: the
+real RFC 8555 HTTPS client (`acme.DirectoryClient`) is still a stub, so
+`run()` errors out as soon as it tries to register an ACME account. See
+`AGENTS.md` for exactly what's real versus stubbed.
 
 - `dns.Provider` (`dns/dns.go`) is a generic abstraction for
   publishing/removing a TXT record at a given fully-qualified name —
@@ -143,6 +146,16 @@ signed_by                 = "ca"
 is_ca                     = true
 extended_key_usages       = ["server_auth", "client_auth"]
 subject_reference         = "dashboard-team"
+
+[dns_authenticators.bunny-main]
+type   = "bunny"
+domain = "example.com"
+
+[identities.public-site]
+common_name       = "app.example.com"
+output_dir        = "certs/public-site"
+dns_authenticator = "bunny-main"
+acme_providers    = ["letsencrypt_staging", "zerossl"]
 ```
 
 - `[subjects.<name>]` — reusable Subject metadata, mapping onto
@@ -190,6 +203,73 @@ subject_reference         = "dashboard-team"
     `default`. If set, the named entry must exist — an unknown reference is
     a config error at load time (unlike a missing `default`, which is
     silently tolerated as an empty Subject beyond CommonName).
+  - `dns_authenticator` — which `[dns_authenticators.<name>]` entry (see
+    below) this identity should use to prove domain control for one or
+    more additional, publicly-trusted ACME certificates. Omit it (the
+    default) to skip ACME entirely for this identity — it's independent of
+    `signed_by`, so an identity can have both a locally-signed certificate
+    and separate ACME one(s).
+  - `acme_providers` — which ACME certificate authorities to request
+    certificates from: a list, each entry `"letsencrypt_production"`,
+    `"letsencrypt_staging"`, or `"zerossl"`, no duplicates. **Required**
+    (non-empty) whenever `dns_authenticator` is set — there's no default
+    CA, a config must say explicitly which one(s) it wants (see "ACME
+    configuration" below for why). One certificate is requested and
+    written per entry (see `output_dir` above), so an identity can hold
+    both a `letsencrypt_production` and a `zerossl` certificate side by
+    side.
+- `[dns_authenticators.<name>]` — reusable config for one way to prove
+  domain control for ACME DNS-01, referenced by `dns_authenticator` above.
+  This is a separate concept from `acme_providers`: it says *how you
+  authenticate to publish the challenge record*, not *who issues the
+  certificate* — the same DNS authenticator can back identities that pick
+  different (or multiple) ACME providers.
+  - `type` — `"bunny"` or `"route53"`.
+  - `domain` — the DNS zone (or subdomain) this authenticator is authorized
+    to manage records under. Every identity referencing it must have a
+    `common_name`/SAN within `domain` — checked at config load time.
+  - `route53_hosted_zone_id` — `type = "route53"` only: the AWS Route53
+    hosted zone ID that owns `domain`. AWS credentials come from the
+    standard AWS environment/credential chain, not from this file.
+    `type = "bunny"` needs nothing else here — see "ACME configuration"
+    below for where its credential comes from.
+
+### ACME configuration
+
+Each of an identity's ACME certificates is requested from one CA in
+`acme_providers`, using the DNS authenticator `dns_authenticator` names to
+prove domain control — the two are independent choices (see above).
+Credentials never live in `config.toml`:
+
+- **bunny.net**: the account API key always comes from the
+  `BUNNYNET_API_KEY` environment variable — there's no config field for it,
+  intentionally; `config.toml` is plausibly version-controlled.
+- **Route53**: credentials come from the standard AWS credential chain
+  (environment variables, shared config file, instance role, etc.) —
+  nothing Route53-specific needs to be set beyond `route53_hosted_zone_id`.
+- **ZeroSSL** additionally needs External Account Binding credentials for
+  registration: environment variables `ZEROSSL_EAB_KID` and
+  `ZEROSSL_EAB_HMAC_KEY` (the latter base64url-encoded, as ZeroSSL's
+  dashboard/API hands it out).
+
+`acme_providers` has no default — you always list explicitly which CA(s)
+you want. Consider `"letsencrypt_staging"` while proving out a new
+`dns_authenticator`: staging has much higher rate limits (Let's Encrypt
+production allows only 5 duplicate certificates and 50 certificates per
+registered domain per week — easy to burn through while still debugging),
+so mistakes there cost nothing. The tradeoff is that staging certificates
+chain up to a root browsers and OSes don't trust, so they're only good for
+confirming the DNS-01 flow works end-to-end — not for actual use. Once an
+identity's staging certificate issues successfully, add
+`"letsencrypt_production"` to its `acme_providers` deliberately (dropping
+`"letsencrypt_staging"` once you no longer need both).
+
+**Issuance doesn't actually succeed yet.** `acme.DirectoryClient` — the
+real RFC 8555 HTTPS client — is still a stub, so `run()` errors out as soon
+as it tries to register an ACME account for any identity with
+`dns_authenticator` set. The config schema, validation, DNS provider
+construction, and CSR generation are all real; only the ACME server
+HTTP implementation is missing.
 
 ## Usage
 
@@ -205,7 +285,7 @@ subjects processed.
 
 | Package         | Purpose                                                        |
 |-----------------|------------------------------------------------------------------|
-| `config/`       | TOML config schema (`Config`, `IdentitiesConfig`, `SubjectConfig`) |
+| `config/`       | TOML config schema (`Config`, `IdentitiesConfig`, `SubjectConfig`) plus loading/validation (`ReadConfig`, `LoadConfig`, `ResolveSubject`) |
 | `crypto/`       | ECDSA key generation/parsing, certificate creation/parsing (PEM) |
 | `storage/`      | `Storage` interface + filesystem (working), S3 and Bunny (stub) backends |
 | `topsort/`      | Generic DFS-based topological sort with cycle/missing-dependency detection |

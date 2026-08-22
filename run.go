@@ -3,11 +3,12 @@ package main
 import (
 	"fmt"
 
+	"homelink-utilities/config"
 	"homelink-utilities/storage"
 )
 
 func run() error {
-	cfg, err := readConfig()
+	cfg, err := config.ReadConfig()
 	if err != nil {
 		return err
 	}
@@ -29,6 +30,7 @@ func run() error {
 	}
 
 	identities := NewIdentityStore()
+	cas := newAcmeCAs(systemStorage)
 
 	for _, identityKey := range orderedIdentities {
 		identity := cfg.Identities[identityKey]
@@ -41,13 +43,20 @@ func run() error {
 
 		identities.SetPrivateKey(identityKey, key)
 
-		subject := resolveSubject(cfg, identity)
+		subject := config.ResolveSubject(cfg, identity)
 		certificate, err := createOrRetrieveCertificate(identityKey, identity, subject, systemStorage, identities)
 		if err != nil {
 			return err
 		}
 
 		identities.SetCertificate(identityKey, certificate)
+
+		// Independent of the local-CA certificate above: an identity can
+		// additionally request one or more publicly-trusted certificates
+		// via ACME DNS-01 by setting dns_authenticator.
+		if err := createOrRetrieveAcmeCertificate(cfg, identityKey, identity, systemStorage, identities, cas); err != nil {
+			return err
+		}
 	}
 
 	for subject, subjectConfig := range cfg.Subjects {
