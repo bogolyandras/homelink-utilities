@@ -1,3 +1,4 @@
 .idea/
 certs/
 config.toml
+secrets.env

@@ -2,7 +2,11 @@
   "permissions": {
     "deny": [
       "Read(./certs/**)",
-      "Grep(./certs/**)"
+      "Grep(./certs/**)",
+      "Read(./secrets.env)",
+      "Grep(./secrets.env)",
+      "Edit(./secrets.env)",
+      "Write(./secrets.env)"
     ]
   }
 }

@@ -15,6 +15,29 @@ type Config struct {
 	// certificate, and the same one can be reused across identities that
 	// pick different ACME providers.
 	DNSAuthenticators map[string]DNSAuthenticatorConfig `toml:"dns_authenticators"`
+	// AcmeProviders configures each ACME certificate authority this config
+	// requests certificates from — currently just where its registered
+	// account is persisted. Keyed by the CA name identities reference via
+	// IdentitiesConfig.AcmeProviders ("letsencrypt_production",
+	// "letsencrypt_staging", or "zerossl"). An entry here is mandatory for
+	// every CA any identity actually uses — see AcmeProviderConfig and
+	// ensureAcmeProvidersValid/ensureAcmeReferencesValid (loader.go).
+	AcmeProviders map[string]AcmeProviderConfig `toml:"acme_providers"`
+}
+
+// AcmeProviderConfig configures one ACME certificate authority: where its
+// registered account (private key + account URL) is persisted. There is
+// deliberately no default path — unlike a DNS authenticator's credential,
+// which is only ever read, an ACME account is registered and then reused
+// across every future run, so guessing wrong here risks two providers
+// silently colliding on the same account state, or registering a fresh
+// account nobody asked for. See acme.LoadOrCreateAccount.
+type AcmeProviderConfig struct {
+	// AccountPath is the base path (no extension), relative to the
+	// storage.Storage root, where this provider's account is persisted:
+	// "<AccountPath>.pem" (the account private key) and
+	// "<AccountPath>.account_url" (the registered account URL). Required.
+	AccountPath string `toml:"account_path"`
 }
 
 // DNSAuthenticatorConfig describes one way to satisfy an ACME DNS-01
@@ -104,12 +127,14 @@ type IdentitiesConfig struct {
 	// AcmeProviders lists which ACME certificate authorities to request a
 	// certificate from, using DNSAuthenticator to prove domain control for
 	// each: any of "letsencrypt_production", "letsencrypt_staging",
-	// "zerossl", no duplicates. Required (non-empty) whenever
-	// DNSAuthenticator is set — deliberately no default CA, so a config
-	// always says explicitly which one(s) it wants rather than silently
-	// landing on a particular choice. One certificate is requested and
-	// written per entry (see createOrRetrieveAcmeCertificate), so an
-	// identity can hold both a letsencrypt_production and a zerossl
+	// "zerossl", no duplicates, each with a matching
+	// [acme_providers.<name>] entry in Config.AcmeProviders — a name
+	// without one is a config error, not a default. Required (non-empty)
+	// whenever DNSAuthenticator is set — deliberately no default CA, so a
+	// config always says explicitly which one(s) it wants rather than
+	// silently landing on a particular choice. One certificate is
+	// requested and written per entry (see createOrRetrieveAcmeCertificate),
+	// so an identity can hold both a letsencrypt_production and a zerossl
 	// certificate side by side. Consider listing "letsencrypt_staging"
 	// while proving out a new dns_authenticator — much higher rate limits
 	// and certificates browsers don't trust — before adding

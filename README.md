@@ -51,16 +51,18 @@ output to disk.
    `S3Storage` and `BunnyStorage` are stubs (`storage/s3_storage.go`,
    `storage/bunny_storage.go`) that return "not implemented yet".
 
-## ACME DNS-01 (wired in — issuance still pending `DirectoryClient`)
+## ACME DNS-01
 
 `acme/` and `dns/` obtain publicly-trusted certificates from an ACME server
 (Let's Encrypt, ZeroSSL) via DNS-01 validation, alongside — not instead of
 — the local CA issuance above. This is called from `run()`
 (`acme_provision.go`) for any identity that sets `dns_authenticator` (see
-"ACME configuration" below), but issuance doesn't actually succeed yet: the
-real RFC 8555 HTTPS client (`acme.DirectoryClient`) is still a stub, so
-`run()` errors out as soon as it tries to register an ACME account. See
-`AGENTS.md` for exactly what's real versus stubbed.
+"ACME configuration" below). **This now works end-to-end for bunny.net**:
+`acme.DirectoryClient`, the RFC 8555 HTTPS client, is fully implemented and
+has been manually verified against the real Let's Encrypt staging server
+(account registration, order creation, and authorization fetch all
+confirmed live). `dns.Route53DNS` is still a stub, so Route53-backed
+identities won't work yet — see `AGENTS.md` for the full breakdown.
 
 - `dns.Provider` (`dns/dns.go`) is a generic abstraction for
   publishing/removing a TXT record at a given fully-qualified name —
@@ -82,8 +84,10 @@ real RFC 8555 HTTPS client (`acme.DirectoryClient`) is still a stub, so
 - `acme.Client` (`acme/acme.go`) is the ACME server abstraction
   (RegisterAccount/NewOrder/GetAuthorization/AcceptChallenge/
   WaitAuthorizationValid/FinalizeOrder/DownloadCertificate);
-  `acme.DirectoryClient` (`acme/directory_client.go`) — the real RFC 8555
-  HTTPS implementation — is a stub.
+  `acme.DirectoryClient` (`acme/directory_client.go`) is a full RFC 8555
+  implementation — JWS request signing (`jws.go`, ES256), Replay-Nonce
+  handling with automatic retry on a stale nonce, and all seven `Client`
+  methods against a real ACME server's directory.
 - **One ACME account per CA/environment, reused across every domain — not
   one per certificate.** An ACME account isn't scoped to a domain; the same
   account can order certificates for any number of unrelated domains, so
@@ -93,23 +97,23 @@ real RFC 8555 HTTPS client (`acme.DirectoryClient`) is still a stub, so
   `<keyPath>.account_url`), or generates a key and calls
   `Client.RegisterAccount` only the first time, then persists the URL it
   gets back — the same load-or-generate shape `provision.go` uses for
-  identity keys. `LetsEncryptProductionAccountPath`,
-  `LetsEncryptStagingAccountPath`, and `ZeroSSLAccountPath` (`acme/acme.go`)
-  are the conventional `keyPath` for each supported CA, since an account
-  *is* scoped to one CA/environment (they don't share accounts even for the
-  same key).
+  identity keys. The `keyPath` for each CA comes from
+  `[acme_providers.<name>].account_path` in `config.toml` — see "ACME
+  configuration" below — since an account *is* scoped to one CA/environment
+  (they don't share accounts even for the same key), and there's no
+  built-in default to fall back to.
 - **ZeroSSL** speaks the same ACME protocol as Let's Encrypt but requires
   External Account Binding (EAB) at registration — a key ID + HMAC key from
   the ZeroSSL dashboard/API, proving you also own a ZeroSSL account.
   `acme.ExternalAccountBinding` (`acme/eab.go`) holds those credentials;
   set it on `DirectoryClient.ExternalAccountBinding` (nil for Let's
-  Encrypt, which rejects the field if sent) and its `RegisterAccount` stub
-  includes it per RFC 8555 §7.3.4.
+  Encrypt, which rejects the field if sent) and `RegisterAccount` weaves it
+  into the registration request per RFC 8555 §7.3.4.
 - `acme.ObtainCertificate` (`acme/issue.go`) is the fully-written
   orchestration of a whole order end-to-end against `Client` and
-  `DNS01Solver`, taking the `*Account` `LoadOrCreateAccount` returns. It
-  works as soon as a real `Client` and `dns.Provider` exist — nothing in it
-  is provider-specific.
+  `DNS01Solver`, taking the `*Account` `LoadOrCreateAccount` returns —
+  and now runs against a real `Client` (`DirectoryClient`) and a real
+  `dns.Provider` (`BunnyDNS`), not just interfaces.
 
 ## Configuration
 
@@ -150,6 +154,12 @@ subject_reference         = "dashboard-team"
 [dns_authenticators.bunny-main]
 type   = "bunny"
 domain = "example.com"
+
+[acme_providers.letsencrypt_staging]
+account_path = "acme/letsencrypt-staging-account"
+
+[acme_providers.zerossl]
+account_path = "acme/zerossl-account"
 
 [identities.public-site]
 common_name       = "app.example.com"
@@ -211,13 +221,14 @@ acme_providers    = ["letsencrypt_staging", "zerossl"]
     and separate ACME one(s).
   - `acme_providers` — which ACME certificate authorities to request
     certificates from: a list, each entry `"letsencrypt_production"`,
-    `"letsencrypt_staging"`, or `"zerossl"`, no duplicates. **Required**
-    (non-empty) whenever `dns_authenticator` is set — there's no default
-    CA, a config must say explicitly which one(s) it wants (see "ACME
-    configuration" below for why). One certificate is requested and
-    written per entry (see `output_dir` above), so an identity can hold
-    both a `letsencrypt_production` and a `zerossl` certificate side by
-    side.
+    `"letsencrypt_staging"`, or `"zerossl"`, no duplicates, each with a
+    matching `[acme_providers.<name>]` entry (see below) — a name without
+    one is a config error. **Required** (non-empty) whenever
+    `dns_authenticator` is set — there's no default CA, a config must say
+    explicitly which one(s) it wants (see "ACME configuration" below for
+    why). One certificate is requested and written per entry (see
+    `output_dir` above), so an identity can hold both a
+    `letsencrypt_production` and a `zerossl` certificate side by side.
 - `[dns_authenticators.<name>]` — reusable config for one way to prove
   domain control for ACME DNS-01, referenced by `dns_authenticator` above.
   This is a separate concept from `acme_providers`: it says *how you
@@ -233,6 +244,17 @@ acme_providers    = ["letsencrypt_staging", "zerossl"]
     standard AWS environment/credential chain, not from this file.
     `type = "bunny"` needs nothing else here — see "ACME configuration"
     below for where its credential comes from.
+- `[acme_providers.<name>]` — configures one ACME certificate authority,
+  referenced by `acme_providers` above. `<name>` must be one of
+  `"letsencrypt_production"`, `"letsencrypt_staging"`, `"zerossl"`.
+  - `account_path` — base path (no extension), relative to the working
+    directory, where this CA's registered account is persisted:
+    `<account_path>.pem` (the account private key) and
+    `<account_path>.account_url`. **Required** — there is no built-in
+    default. This matters because an ACME account, once registered, is
+    meant to be reused indefinitely (see "ACME configuration" below); an
+    unconfigured or wrong path risks registering a fresh account every run,
+    or two providers silently colliding on the same files.
 
 ### ACME configuration
 
@@ -264,12 +286,13 @@ identity's staging certificate issues successfully, add
 `"letsencrypt_production"` to its `acme_providers` deliberately (dropping
 `"letsencrypt_staging"` once you no longer need both).
 
-**Issuance doesn't actually succeed yet.** `acme.DirectoryClient` — the
-real RFC 8555 HTTPS client — is still a stub, so `run()` errors out as soon
-as it tries to register an ACME account for any identity with
-`dns_authenticator` set. The config schema, validation, DNS provider
-construction, and CSR generation are all real; only the ACME server
-HTTP implementation is missing.
+**Issuance is real for `type = "bunny"`.** `acme.DirectoryClient` is a
+working RFC 8555 HTTPS client, manually verified against the real Let's
+Encrypt staging server. `type = "route53"` identities won't work yet —
+`dns.Route53DNS` is still a stub — but everything else in the chain (config
+schema/validation, DNS provider construction, CSR generation, JWS signing,
+nonce handling, and the full order/authorize/finalize/download sequence)
+is real.
 
 ## Usage
 

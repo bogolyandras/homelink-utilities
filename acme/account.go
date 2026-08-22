@@ -27,10 +27,11 @@ import (
 // (`<keyPath>.account_url`). An account *is* scoped to one CA/environment
 // — Let's Encrypt staging, Let's Encrypt production, and ZeroSSL each need
 // their own registration even reusing the same key — so use a distinct
-// keyPath per Client/DirectoryURL. LetsEncryptProductionAccountPath,
-// LetsEncryptStagingAccountPath, and ZeroSSLAccountPath cover the CAs this
-// package knows about; use those rather than inventing your own so every
-// call site agrees on where each CA's account lives.
+// keyPath per Client/DirectoryURL. The main package requires this to be
+// configured explicitly per ACME provider in config.toml
+// (config.AcmeProviderConfig.AccountPath) rather than defaulting to one,
+// since silently reusing/guessing a path risks two providers colliding on
+// the same account state.
 func LoadOrCreateAccount(store storage.Storage, keyPath string, client Client) (*Account, error) {
 	pemFile := keyPath + ".pem"
 	urlFile := keyPath + ".account_url"

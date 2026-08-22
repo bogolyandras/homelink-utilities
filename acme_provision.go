@@ -38,19 +38,20 @@ func buildDNSProvider(authenticator config.DNSAuthenticatorConfig) (dns.Provider
 	}
 }
 
-// acmeDirectory resolves an AcmeProviders entry to the ACME directory URL
-// and account storage path LoadOrCreateAccount should use for it.
-// acmeProvider is assumed valid (one of the three supported names) —
-// ensureAcmeReferencesValid already rejects anything else at config load
-// time.
-func acmeDirectory(acmeProvider string) (directoryURL, accountPath string) {
+// acmeDirectoryURL resolves an AcmeProviders entry to its ACME directory
+// endpoint. acmeProvider is assumed valid (one of the three supported
+// names) — ensureAcmeProvidersValid already rejects anything else at
+// config load time. Unlike the directory URL, the account storage path
+// isn't derived here: it's mandatory config (config.AcmeProviderConfig.AccountPath),
+// not a convention this package picks for you — see acmeCAs.get.
+func acmeDirectoryURL(acmeProvider string) string {
 	switch acmeProvider {
 	case "letsencrypt_production":
-		return acme.LetsEncryptProductionDirectory, acme.LetsEncryptProductionAccountPath
+		return acme.LetsEncryptProductionDirectory
 	case "zerossl":
-		return acme.ZeroSSLDirectory, acme.ZeroSSLAccountPath
+		return acme.ZeroSSLDirectory
 	default: // "letsencrypt_staging"
-		return acme.LetsEncryptStagingDirectory, acme.LetsEncryptStagingAccountPath
+		return acme.LetsEncryptStagingDirectory
 	}
 }
 
@@ -94,12 +95,13 @@ type acmeCA struct {
 // certificate from the same ACME provider shares one registration rather
 // than each loading/registering its own.
 type acmeCAs struct {
-	store  storage.Storage
-	byName map[string]*acmeCA
+	store     storage.Storage
+	providers map[string]config.AcmeProviderConfig
+	byName    map[string]*acmeCA
 }
 
-func newAcmeCAs(store storage.Storage) *acmeCAs {
-	return &acmeCAs{store: store, byName: make(map[string]*acmeCA)}
+func newAcmeCAs(store storage.Storage, providers map[string]config.AcmeProviderConfig) *acmeCAs {
+	return &acmeCAs{store: store, providers: providers, byName: make(map[string]*acmeCA)}
 }
 
 func (c *acmeCAs) get(acmeProvider string) (*acmeCA, error) {
@@ -107,8 +109,15 @@ func (c *acmeCAs) get(acmeProvider string) (*acmeCA, error) {
 		return ca, nil
 	}
 
-	directoryURL, accountPath := acmeDirectory(acmeProvider)
-	client := &acme.DirectoryClient{DirectoryURL: directoryURL}
+	providerConfig, ok := c.providers[acmeProvider]
+	if !ok {
+		// Unreachable: ensureAcmeReferencesValid already checked every
+		// identity's acme_providers entries have a matching
+		// [acme_providers.<name>] entry at config load time.
+		return nil, fmt.Errorf("no [acme_providers.%s] entry configured (account_path is required)", acmeProvider)
+	}
+
+	client := &acme.DirectoryClient{DirectoryURL: acmeDirectoryURL(acmeProvider)}
 
 	if acmeProvider == "zerossl" {
 		eab, err := loadZeroSSLEAB()
@@ -118,7 +127,7 @@ func (c *acmeCAs) get(acmeProvider string) (*acmeCA, error) {
 		client.ExternalAccountBinding = eab
 	}
 
-	account, err := acme.LoadOrCreateAccount(c.store, accountPath, client)
+	account, err := acme.LoadOrCreateAccount(c.store, providerConfig.AccountPath, client)
 	if err != nil {
 		return nil, fmt.Errorf("load or create acme account for provider %q: %w", acmeProvider, err)
 	}

@@ -1,6 +1,19 @@
 package acme
 
-import "fmt"
+import (
+	"fmt"
+	"time"
+)
+
+// dnsPropagationDelay is how long authorizeDomain waits after publishing
+// the "_acme-challenge" TXT record before telling the ACME server to
+// validate it. A dns.Provider's write returning success doesn't mean the
+// record is queryable yet — bunny.net (and DNS backends generally) need a
+// short window to propagate to the nameservers the ACME server's resolver
+// actually queries. Without this, AcceptChallenge often races ahead of
+// propagation and fails with a spurious "No TXT record found" even though
+// the record was written correctly.
+const dnsPropagationDelay = 5 * time.Second
 
 // ObtainCertificate runs a full ACME order to completion using DNS-01
 // validation: it starts an order for domains, presents and cleans up a
@@ -70,6 +83,8 @@ func authorizeDomain(client Client, solver *DNS01Solver, account *Account, authz
 		_ = solver.CleanUp(auth.Domain, recordID)
 	}()
 
+	time.Sleep(dnsPropagationDelay)
+
 	if err := client.AcceptChallenge(account, &challenge); err != nil {
 		return fmt.Errorf("accept challenge: %w", err)
 	}
@@ -79,6 +94,13 @@ func authorizeDomain(client Client, solver *DNS01Solver, account *Account, authz
 		return fmt.Errorf("wait for validation: %w", err)
 	}
 	if validated.Status != "valid" {
+		// The authorization's own status rarely says why it failed — the
+		// dns-01 challenge's own status/error usually does (e.g. the TXT
+		// record wasn't found, or didn't match), so surface that instead
+		// of just "invalid" whenever it's available.
+		if failed, ok := DNS01Challenge(validated); ok && failed.Error != "" {
+			return fmt.Errorf("authorization ended in status %q: dns-01 challenge %s: %s", validated.Status, failed.Status, failed.Error)
+		}
 		return fmt.Errorf("authorization ended in status %q", validated.Status)
 	}
 

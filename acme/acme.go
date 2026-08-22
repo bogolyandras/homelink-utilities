@@ -19,18 +19,6 @@ const (
 	ZeroSSLDirectory               = "https://acme.zerossl.com/v2/DV90"
 )
 
-// Conventional storage.Storage paths for LoadOrCreateAccount, one per
-// CA/environment — never per domain, since a single ACME account can (and
-// should) issue certificates for any number of different domains; a
-// certificate order and the account that requests it are unrelated
-// concerns. Using these avoids inventing/remembering an ad hoc path per
-// call site; pass whichever matches the DirectoryClient in use.
-const (
-	LetsEncryptProductionAccountPath = "acme/letsencrypt-production-account"
-	LetsEncryptStagingAccountPath    = "acme/letsencrypt-staging-account"
-	ZeroSSLAccountPath               = "acme/zerossl-account"
-)
-
 // Account is the ACME account key pair: it signs every request to the ACME
 // server (RFC 8555 §6.2) and, via its public half, is hashed into every
 // challenge's key authorization (see KeyAuthorization). An account is
@@ -55,6 +43,11 @@ type Order struct {
 	AuthzURLs   []string
 	FinalizeURL string
 	Status      string // "pending", "ready", "processing", "valid", "invalid"
+	// CertificateURL is where the issued certificate chain can be
+	// downloaded (RFC 8555 §7.1.3's "certificate" field) — populated by
+	// FinalizeOrder once the order reaches "valid", empty before then.
+	// DownloadCertificate uses this rather than deriving it itself.
+	CertificateURL string
 }
 
 // Authorization is the server's record of proving control over a single
@@ -74,6 +67,13 @@ type Challenge struct {
 	Type   string // "dns-01" for the challenge this package drives
 	Token  string
 	Status string // "pending", "processing", "valid", "invalid"
+	// Error describes why the challenge validation failed, when Status is
+	// "invalid" — the ACME server's problem document (RFC 8555 §8, §6.7),
+	// formatted as "<type>: <detail>". Empty otherwise. This is the actual
+	// reason a DNS-01 check failed (e.g. "urn:ietf:params:acme:error:dns:
+	// DNS problem: NXDOMAIN looking up TXT for _acme-challenge.example.com"),
+	// as opposed to just the terminal status.
+	Error string
 }
 
 // DNS01Challenge returns auth's dns-01 challenge, if it offers one.

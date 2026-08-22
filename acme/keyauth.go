@@ -29,38 +29,53 @@ func DNS01RecordValue(keyAuthorization string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-// jwkThumbprint computes the RFC 7638 JWK thumbprint of a P-256 EC public
-// key: base64url(SHA-256(UTF8(canonical JWK))), where the canonical JWK
-// contains exactly the required members in lexicographic order —
-// {"crv":...,"kty":...,"x":...,"y":...} — which happens to match Go's
+// jsonWebKey is the JSON Web Key (RFC 7517) representation of a P-256 EC
+// public key, with members in the order RFC 7638 thumbprint canonicalization
+// requires — lexicographic: crv, kty, x, y — which happens to match Go's
 // struct-field declaration order below, so encoding/json's default output
-// is already canonical.
-func jwkThumbprint(pub *ecdsa.PublicKey) (string, error) {
+// is already canonical for jwkThumbprint's purposes. Shared with
+// DirectoryClient (directory_client.go), which embeds the same shape as a
+// JWS protected header's "jwk" member (RFC 8555 §6.2) and as the payload of
+// an externalAccountBinding JWS (RFC 8555 §7.3.4).
+type jsonWebKey struct {
+	Crv string `json:"crv"`
+	Kty string `json:"kty"`
+	X   string `json:"x"`
+	Y   string `json:"y"`
+}
+
+// ecdsaJWK builds the jsonWebKey representation of pub, a P-256 EC public
+// key.
+func ecdsaJWK(pub *ecdsa.PublicKey) (jsonWebKey, error) {
 	if pub.Curve != elliptic.P256() {
-		return "", fmt.Errorf("jwk thumbprint: unsupported curve %s, only P-256 is supported", pub.Curve.Params().Name)
+		return jsonWebKey{}, fmt.Errorf("unsupported curve %s, only P-256 is supported", pub.Curve.Params().Name)
 	}
 
 	// Uncompressed SEC1 point: 0x04 || X (32 bytes) || Y (32 bytes).
 	point, err := pub.Bytes()
 	if err != nil {
-		return "", fmt.Errorf("encode public key: %w", err)
+		return jsonWebKey{}, fmt.Errorf("encode public key: %w", err)
 	}
 	coordSize := 32 // P-256 field element size in bytes
 	x, y := point[1:1+coordSize], point[1+coordSize:1+2*coordSize]
 
-	jwk := struct {
-		Crv string `json:"crv"`
-		Kty string `json:"kty"`
-		X   string `json:"x"`
-		Y   string `json:"y"`
-	}{
+	return jsonWebKey{
 		Crv: "P-256",
 		Kty: "EC",
 		X:   base64.RawURLEncoding.EncodeToString(x),
 		Y:   base64.RawURLEncoding.EncodeToString(y),
+	}, nil
+}
+
+// jwkThumbprint computes the RFC 7638 JWK thumbprint of a P-256 EC public
+// key: base64url(SHA-256(UTF8(canonical JWK))).
+func jwkThumbprint(pub *ecdsa.PublicKey) (string, error) {
+	key, err := ecdsaJWK(pub)
+	if err != nil {
+		return "", fmt.Errorf("jwk thumbprint: %w", err)
 	}
 
-	canonical, err := json.Marshal(jwk)
+	canonical, err := json.Marshal(key)
 	if err != nil {
 		return "", fmt.Errorf("marshal jwk: %w", err)
 	}

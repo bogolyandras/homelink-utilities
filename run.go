@@ -30,7 +30,7 @@ func run() error {
 	}
 
 	identities := NewIdentityStore()
-	cas := newAcmeCAs(systemStorage)
+	cas := newAcmeCAs(systemStorage, cfg.AcmeProviders)
 
 	for _, identityKey := range orderedIdentities {
 		identity := cfg.Identities[identityKey]

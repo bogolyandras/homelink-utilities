@@ -40,6 +40,10 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("invalid config %s: %w", path, err)
 	}
 
+	if err := ensureAcmeProvidersValid(&cfg); err != nil {
+		return nil, fmt.Errorf("invalid config %s: %w", path, err)
+	}
+
 	if err := ensureAcmeReferencesValid(&cfg); err != nil {
 		return nil, fmt.Errorf("invalid config %s: %w", path, err)
 	}
@@ -118,10 +122,30 @@ func ensureDNSAuthenticatorsValid(c *Config) error {
 	return nil
 }
 
+// ensureAcmeProvidersValid checks that every [acme_providers.<name>] entry
+// names one of the CAs this tool knows how to talk to, and sets a
+// non-empty account_path — there is no default path (see
+// AcmeProviderConfig's doc for why), so a present-but-incomplete entry is
+// as much a config error as a missing one.
+func ensureAcmeProvidersValid(c *Config) error {
+	for name, provider := range c.AcmeProviders {
+		if !supportedAcmeProviders[name] {
+			return fmt.Errorf("acme provider %q is not a supported CA (supported: %s)", name, supportedAcmeProviderNames)
+		}
+		if provider.AccountPath == "" {
+			return fmt.Errorf("acme provider %q has an empty account_path", name)
+		}
+	}
+
+	return nil
+}
+
 // ensureAcmeReferencesValid checks that every identity's dns_authenticator
 // (if set) names an existing [dns_authenticators.<name>] entry, that it
 // lists at least one acme_providers entry — no silent default CA, callers
-// say explicitly which they want — each one of the supported CAs with no
+// say explicitly which they want — each one naming an existing
+// [acme_providers.<name>] entry (configuring where that CA's account is
+// persisted is mandatory, not defaulted — see AcmeProviderConfig) with no
 // duplicates, and that the identity's own domain names actually fall
 // within the DNS authenticator's authorized zone — a credential scoped to
 // one zone should not silently be asked to manage records in another.
@@ -142,8 +166,8 @@ func ensureAcmeReferencesValid(c *Config) error {
 
 		seenAcmeProviders := make(map[string]bool, len(identity.AcmeProviders))
 		for _, acmeProvider := range identity.AcmeProviders {
-			if !supportedAcmeProviders[acmeProvider] {
-				return fmt.Errorf("identity %q has unknown acme_providers entry %q (supported: %s)", key, acmeProvider, supportedAcmeProviderNames)
+			if _, ok := c.AcmeProviders[acmeProvider]; !ok {
+				return fmt.Errorf("identity %q references acme provider %q, which has no [acme_providers.%s] entry (account_path is required — see AGENTS.md/README.md)", key, acmeProvider, acmeProvider)
 			}
 			if seenAcmeProviders[acmeProvider] {
 				return fmt.Errorf("identity %q lists acme_providers entry %q more than once", key, acmeProvider)
