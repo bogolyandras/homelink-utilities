@@ -12,7 +12,8 @@ import (
 // name. It is populated as identities are processed in topological
 // (signed_by) order, so that when an identity is signed_by another
 // identity, that signer's metadata, key, and certificate are already
-// available.
+// available. Each field below has a Set/Get pair; Get's bool return
+// reports whether identityKey has been recorded yet.
 type IdentityStore struct {
 	metadata     map[string]config.IdentitiesConfig
 	privateKeys  map[string]*ecdsa.PrivateKey
@@ -35,29 +36,24 @@ func (s *IdentityStore) SetMetadata(identityKey string, identity config.Identiti
 	s.metadata[identityKey] = identity
 }
 
-// GetMetadata returns the config previously stored for identityKey.
 func (s *IdentityStore) GetMetadata(identityKey string) (config.IdentitiesConfig, bool) {
 	identity, ok := s.metadata[identityKey]
 	return identity, ok
 }
 
-// SetPrivateKey records the private key generated or retrieved for identityKey.
 func (s *IdentityStore) SetPrivateKey(identityKey string, key *ecdsa.PrivateKey) {
 	s.privateKeys[identityKey] = key
 }
 
-// GetPrivateKey returns the private key previously stored for identityKey.
 func (s *IdentityStore) GetPrivateKey(identityKey string) (*ecdsa.PrivateKey, bool) {
 	key, ok := s.privateKeys[identityKey]
 	return key, ok
 }
 
-// SetCertificate records the certificate generated or retrieved for identityKey.
 func (s *IdentityStore) SetCertificate(identityKey string, cert *x509.Certificate) {
 	s.certificates[identityKey] = cert
 }
 
-// GetCertificate returns the certificate previously stored for identityKey.
 func (s *IdentityStore) GetCertificate(identityKey string) (*x509.Certificate, bool) {
 	cert, ok := s.certificates[identityKey]
 	return cert, ok

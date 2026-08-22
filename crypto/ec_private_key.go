@@ -36,13 +36,11 @@ func GeneratePrivateKey() (*ecdsa.PrivateKey, error) {
 }
 
 func ConvertPrivateKeyToBytes(privateKey *ecdsa.PrivateKey) ([]byte, error) {
-	// Marshal the private key to DER format
 	privateKeyBytes, err := x509.MarshalECPrivateKey(privateKey)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal private key: %w", err)
 	}
 
-	// Encode to PEM format
 	privateKeyPEM := &pem.Block{
 		Type:  EcPrivateKey,
 		Bytes: privateKeyBytes,

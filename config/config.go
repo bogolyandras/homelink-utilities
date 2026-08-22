@@ -79,7 +79,8 @@ type SubjectConfig struct {
 	PostalCode         string `toml:"postal_code"`
 	// SerialNumber is the pkix.Name "serialNumber" Subject attribute (e.g. a
 	// device/hardware serial) — distinct from the certificate's own
-	// SerialNumber field, which this tool always sets to 1.
+	// SerialNumber field, which is randomly generated per certificate (see
+	// crypto.generateSerialNumber), not derived from this at all.
 	SerialNumber string `toml:"serial_number"`
 }
 

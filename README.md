@@ -55,65 +55,17 @@ output to disk.
 
 `acme/` and `dns/` obtain publicly-trusted certificates from an ACME server
 (Let's Encrypt, ZeroSSL) via DNS-01 validation, alongside — not instead of
-— the local CA issuance above. This is called from `run()`
-(`acme_provision.go`) for any identity that sets `dns_authenticator` (see
-"ACME configuration" below). **This now works end-to-end for bunny.net**:
-`acme.DirectoryClient`, the RFC 8555 HTTPS client, is fully implemented and
-has been manually verified against the real Let's Encrypt staging server
-(account registration, order creation, and authorization fetch all
-confirmed live). `dns.Route53DNS` is still a stub, so Route53-backed
-identities won't work yet — see `AGENTS.md` for the full breakdown.
-
-- `dns.Provider` (`dns/dns.go`) is a generic abstraction for
-  publishing/removing a TXT record at a given fully-qualified name —
-  `CreateTXTRecord`, `DeleteTXTRecord`. It carries no ACME-specific
-  knowledge of its own; `BunnyDNS` (`dns/bunny_dns.go`) is a full bunny.net
-  implementation — it resolves which DNS zone owns the given name itself
-  (by suffix match against `GET /dnszone`) and creates/deletes the TXT
-  record through bunny.net's DNS API. `Route53DNS` (AWS) is still a stub,
-  mirroring `storage/`'s provider-stub pattern.
-- `acme.KeyAuthorization`/`acme.DNS01RecordValue` (`acme/keyauth.go`) are
-  fully implemented: they compute the RFC 7638 JWK thumbprint of a P-256
-  account key and derive the TXT record value from a challenge token, per
-  RFC 8555 §8.1/§8.4.
-- `acme.DNS01Solver` (`acme/solver.go`) owns the `"_acme-challenge"`
-  record-naming convention (RFC 8555 §8.4) — including stripping a
-  wildcard `*.` prefix so an apex domain and its wildcard order share one
-  record — and drives a `dns.Provider` through presenting and cleaning up
-  that TXT record for one domain.
-- `acme.Client` (`acme/acme.go`) is the ACME server abstraction
-  (RegisterAccount/NewOrder/GetAuthorization/AcceptChallenge/
-  WaitAuthorizationValid/FinalizeOrder/DownloadCertificate);
-  `acme.DirectoryClient` (`acme/directory_client.go`) is a full RFC 8555
-  implementation — JWS request signing (`jws.go`, ES256), Replay-Nonce
-  handling with automatic retry on a stale nonce, and all seven `Client`
-  methods against a real ACME server's directory.
-- **One ACME account per CA/environment, reused across every domain — not
-  one per certificate.** An ACME account isn't scoped to a domain; the same
-  account can order certificates for any number of unrelated domains, so
-  `acme.LoadOrCreateAccount` (`acme/account.go`, fully implemented) is keyed
-  by CA/environment, not by domain. It loads a persisted account key +
-  account URL from `storage.Storage` (`<keyPath>.pem` /
-  `<keyPath>.account_url`), or generates a key and calls
-  `Client.RegisterAccount` only the first time, then persists the URL it
-  gets back — the same load-or-generate shape `provision.go` uses for
-  identity keys. The `keyPath` for each CA comes from
-  `[acme_providers.<name>].account_path` in `config.toml` — see "ACME
-  configuration" below — since an account *is* scoped to one CA/environment
-  (they don't share accounts even for the same key), and there's no
-  built-in default to fall back to.
-- **ZeroSSL** speaks the same ACME protocol as Let's Encrypt but requires
-  External Account Binding (EAB) at registration — a key ID + HMAC key from
-  the ZeroSSL dashboard/API, proving you also own a ZeroSSL account.
-  `acme.ExternalAccountBinding` (`acme/eab.go`) holds those credentials;
-  set it on `DirectoryClient.ExternalAccountBinding` (nil for Let's
-  Encrypt, which rejects the field if sent) and `RegisterAccount` weaves it
-  into the registration request per RFC 8555 §7.3.4.
-- `acme.ObtainCertificate` (`acme/issue.go`) is the fully-written
-  orchestration of a whole order end-to-end against `Client` and
-  `DNS01Solver`, taking the `*Account` `LoadOrCreateAccount` returns —
-  and now runs against a real `Client` (`DirectoryClient`) and a real
-  `dns.Provider` (`BunnyDNS`), not just interfaces.
+— the local CA issuance above, called from `run()` (`acme_provision.go`)
+for any identity that sets `dns_authenticator` (see "ACME configuration"
+below). **Works end-to-end for bunny.net-backed identities**, manually
+verified against the real Let's Encrypt staging server; `dns.Route53DNS`
+is still a stub. Implementation detail lives in each file's own doc
+comments — `dns.Provider` (`dns/dns.go`), `acme.Client`/
+`acme.DirectoryClient` (`acme/acme.go`, `acme/directory_client.go`),
+`acme.DNS01Solver` (`acme/solver.go`), `acme.ObtainCertificate`
+(`acme/issue.go`), `acme.LoadOrCreateAccount` (`acme/account.go`) — see
+`AGENTS.md` for the cross-cutting design decisions and current testing
+status.
 
 ## Configuration
 

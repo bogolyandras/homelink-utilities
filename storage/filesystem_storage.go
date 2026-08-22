@@ -37,12 +37,10 @@ func (s *FileSystemStorage) Exists(path string) (bool, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
-	// Some other error (permission denied, I/O error, etc.)
 	return false, err
 }
 
 func NewFileSystemStorage(basePath string) (*FileSystemStorage, error) {
-	// Create the base directory if it doesn't exist
 	if err := os.MkdirAll(basePath, 0755); err != nil {
 		return nil, err
 	}

@@ -104,194 +104,56 @@ what's real, what's tested, and how.
 
 ## ACME/DNS certificates (`acme/`, `dns/`, `acme_provision.go`)
 
-- **Two independent config concepts, not one.** `dns_authenticator` says
-  *how domain control is proven* (which DNS backend + credential publishes
-  the `_acme-challenge` record); `acme_providers` says *which CA(s) issue
-  the certificate* (Let's Encrypt production/staging, and/or ZeroSSL).
-  They're orthogonal — the same DNS authenticator can be reused by
-  identities that pick different (or multiple) ACME providers, and nothing
-  about proving domain control via bunny.net or Route53 has anything to do
-  with which CA is asked to sign afterwards. Don't conflate them back into
-  one setting.
-- **Config schema** (`config/config.go`): `[dns_authenticators.<name>]`
-  (`config.DNSAuthenticatorConfig`) is a reusable named entry, like
-  `[subjects.<name>]` — `type` (`"bunny"` or `"route53"`), `domain` (the
-  zone it's authorized for), `route53_hosted_zone_id` (`type = "route53"`
-  only; bunny.net needs nothing else here, see "Credentials" below).
-  `[acme_providers.<name>]` (`config.AcmeProviderConfig`) is the analogous
-  table for the CA side, keyed by the same names `acme_providers` lists
-  below (`"letsencrypt_production"` / `"letsencrypt_staging"` / `"zerossl"`)
-  — currently just `account_path`, **mandatory** (no hardcoded default;
-  there used to be `LetsEncryptProductionAccountPath`/
-  `LetsEncryptStagingAccountPath`/`ZeroSSLAccountPath` constants in
-  `acme/acme.go` serving as defaults, they're gone now) precisely because
-  an ACME account, once registered, is meant to be reused indefinitely (see
-  "ACME accounts are reused, not recreated" below) — an unconfigured or
-  wrong path risks registering a fresh account every run, or two providers
-  colliding on the same files. An identity opts into one or more
-  *additional* ACME-issued certificates — alongside, not instead of,
-  whatever `signed_by`/self-signing produces — via two `IdentitiesConfig`
-  fields: `dns_authenticator` (names a `[dns_authenticators.<name>]` entry;
-  empty means no ACME certificate at all) and `acme_providers` (`[]string`,
-  required and non-empty whenever `dns_authenticator` is set — no default
-  CA, a config must say explicitly which one(s) it wants; an identity can
-  hold certificates from more than one CA at once). `config/loader.go`'s
-  `ensureDNSAuthenticatorsValid`, `ensureAcmeProvidersValid`, and
-  `ensureAcmeReferencesValid` catch, at load time rather than at ACME order
-  time: an unknown DNS authenticator type, a missing
-  `route53_hosted_zone_id`, an identity referencing a nonexistent DNS
-  authenticator, `dns_authenticator` set with empty `acme_providers`, an
-  unrecognized or duplicated `acme_providers` entry, an
-  `[acme_providers.<name>]` entry with an unknown name or empty
-  `account_path`, an identity's `acme_providers` entry with no matching
-  `[acme_providers.<name>]` entry (an entry declared but not referenced by
-  any identity is still checked for internal correctness, just not
-  required to exist at all for a config with no `[acme_providers.*]`
-  table), and an identity whose `common_name`/SANs fall outside the
-  referenced DNS authenticator's `domain`.
-- **Wired into `run()`, functional for bunny.net-backed identities** —
-  `dns.Route53DNS` being a stub is the only thing still blocking
-  Route53-backed ones. For each identity with `dns_authenticator` set,
-  `run.go` calls `createOrRetrieveAcmeCertificate` (`acme_provision.go`)
-  after the local-CA flow. It builds one `dns.Provider` from the referenced
-  `[dns_authenticators.<name>]` entry and one CSR from the identity's
-  already-generated key (`crypto.CreateCertificateSigningRequest`) —
-  both reused across every entry in `acme_providers`, since neither depends
-  on which CA is being asked — then loops the list via
-  `createOrRetrieveAcmeCertificateFor`, once per provider: gets/creates an
-  `*acme.Account` for it (cached per ACME provider for the run, see
-  `acmeCAs`) and calls `acme.ObtainCertificate`, which drives `Client`
-  (`DirectoryClient`, see below) through the full
-  order/authorize/finalize/download sequence. Each entry writes its own
-  `<output_dir>.acme.<provider>.crt` (e.g.
-  `certs/leaf.acme.letsencrypt_production.crt`) — the full chain
-  `ObtainCertificate` returns as-is (ACME servers hand back
-  leaf+intermediates together, unlike this tool's own CA flow, which
-  builds `.chain.crt`/`.fullchain.crt` itself). Like `.crt` for the
-  local-CA flow, an existing `.acme.<provider>.crt` is left alone rather
-  than re-requested — there's no automatic renewal; delete the file to
-  force reissuance for that provider.
-- **`acme.ObtainCertificate` (`acme/issue.go`) presents every
-  authorization's DNS-01 challenge before accepting or waiting on any of
-  them — not one domain fully through the cycle before starting the
-  next.** It's split into `presentAll` → sleep `dnsPropagationDelay`
-  (`5*time.Second`, once total, not once per domain) → `acceptAll` →
-  `waitAllValid` → `cleanUpAll` (deferred, always runs, best-effort). This
-  isn't just an optimization: an order covering both a domain and its
-  wildcard (`"example.com"` + `"*.example.com"`) produces two
-  authorizations whose dns-01 challenges both resolve to the **same**
-  record name (`_acme-challenge.example.com`) but need **different**
-  values — confirmed live against Let's Encrypt staging, two distinct
-  `DNS01RecordValue`s at the identical name. The original one-domain-at-
-  a-time version presented, validated, and *deleted* the first challenge's
-  record before the second's was ever created, so the second one's
-  `AcceptChallenge` raced whatever cached the first record's now-stale
-  value (bunny.net's own `bunnyRecordTTL` — 300s — or an intermediate
-  resolver) instead of ever seeing its own — surfaced as `unauthorized:
-  Incorrect TXT record "<old value>" found`. Presenting everything up
-  front means both records are simultaneously live for however long
-  validation of either takes, which is what `dns.Provider`'s own doc
-  comment already said implementations need to support.
-- **`acme.DirectoryClient` (`acme/directory_client.go`) is a real RFC 8555
-  HTTPS client — no longer a stub.** `jws.go`'s `signJWS` builds a
-  flattened-JSON-serialization JWS (RFC 7515 §7.2.2) using ES256 (raw
-  r‖s signature, RFC 7518 §3.4); `DirectoryClient` fetches and caches the
-  directory document, manages Replay-Nonce (cached from each response,
-  fetched fresh via `HEAD newNonce` when none is cached, and a request is
-  retried once on a `badNonce` problem response), and implements all seven
-  `Client` methods for real: `RegisterAccount` (embeds `jwk` since no `kid`
-  exists yet — the JWS header uses `jwk` exactly when `kid` is empty, which
-  is exactly when `account.URL` is still `""`; every other method passes
-  `account.URL` as `kid`), `NewOrder`, `GetAuthorization`, `AcceptChallenge`,
-  `WaitAuthorizationValid` and `FinalizeOrder`'s internal post-finalize poll
-  (both capped-exponential backoff via `pollBackoff`, no `Retry-After`
-  support yet), and `DownloadCertificate` (reads `Order.CertificateURL`,
-  a field `FinalizeOrder` populates — added to the `Order` struct in
-  `acme.go` since RFC 8555's "certificate" field has nowhere else to live).
-  ZeroSSL's `externalAccountBindingJWS` builds the HMAC-signed EAB JWS per
-  RFC 8555 §7.3.4. **Manually verified against the real Let's Encrypt
-  staging server**: `RegisterAccount` (fresh + idempotent re-registration),
-  `NewOrder`, and `GetAuthorization` all confirmed working end-to-end with
-  real server responses (via a throwaway smoke test, not checked in).
-  `FinalizeOrder`/`DownloadCertificate` weren't live-tested since that
-  needs an actual DNS-01 record published in a real zone, but they reuse
-  the exact same `request`/`signedRequest` plumbing already proven correct.
-  `jwkThumbprint` (`keyauth.go`) was refactored to share its JWK-building
-  logic (`ecdsaJWK`/`jsonWebKey`) with the JWS header/EAB code here, rather
-  than duplicating the coordinate-extraction/encoding.
-- **ACME accounts are reused, not recreated — and scoped to a
-  CA/environment, never to a domain or certificate.** `Account`
-  (`acme/acme.go`) carries both `PrivateKey` and `URL` (the server's `kid`
-  for that account). `LoadOrCreateAccount` loads both from
-  `[acme_providers.<name>].account_path`'s `<path>.pem`/`<path>.account_url`
-  (see "Config schema" above) if present; only a first-ever run (or one
-  missing the url file, e.g. an interrupted prior run) generates a key
-  and/or calls `Client.RegisterAccount`. RFC 8555 §7.3.1 makes
-  `RegisterAccount` safe to call again for an already-known key (the
-  server returns the existing account rather than erroring or duplicating
-  it), so this persistence is purely to avoid an unnecessary network
-  round-trip per run, not to avoid an error — always pass
-  `LoadOrCreateAccount`'s result into `ObtainCertificate`, never a
-  freshly-generated `*Account`. An ACME account has no relationship to any
-  particular domain — the same `*Account` is reused for every
-  `ObtainCertificate` call against a given `Client` regardless of how many
-  domains those calls cover; what it *is* scoped to is the CA/environment
-  (Let's Encrypt production, Let's Encrypt staging, and ZeroSSL each need
-  their own registration, even reusing the same key), which is exactly why
-  `account_path` is per-`[acme_providers.<name>]`, not per-domain.
-- **ZeroSSL needs External Account Binding (EAB); Let's Encrypt doesn't.**
-  `acme.ExternalAccountBinding` (`acme/eab.go`) is `{KeyID string, HMACKey
-  []byte}`, fetched from ZeroSSL's dashboard or
-  `POST https://api.zerossl.com/acme/eab-credentials` (fields `eab_kid`/
-  `eab_hmac_key` — HMACKey needs base64url-decoding first, ZeroSSL returns
-  it encoded). It lives on `DirectoryClient.ExternalAccountBinding`
-  (`acme/directory_client.go`), not on `Account` or `Client`'s interface
-  signature, since it's a per-CA registration detail like `DirectoryURL`,
-  not per-account state. `RegisterAccount` weaves it into the newAccount
-  request (RFC 8555 §7.3.4) via `externalAccountBindingJWS` whenever
-  `ExternalAccountBinding` is non-nil — left nil for Let's Encrypt, which
-  errors if sent one unsolicited.
-- **`dns.Provider` carries no ACME-specific knowledge.** Its two methods
-  (`CreateTXTRecord`/`DeleteTXTRecord`) take a fully-qualified record
-  `name` (e.g. `"_acme-challenge.sub.example.com"`), not a bare domain —
-  implementations resolve which zone owns `name` and construct whatever
-  zone-relative name their API wants, nothing more. The `"_acme-challenge"`
-  label (RFC 8555 §8.4) and the wildcard `*.` stripping both live in
-  `acme.DNS01Solver` (`acme/solver.go`, `challengeRecordName`) — the only
-  caller of `dns.Provider` — not in `dns/`. This keeps `dns/` a generic
-  "publish/remove a TXT record at this name" abstraction that `acme/`
-  happens to be the sole consumer of, rather than baking ACME's naming
-  convention into every provider implementation.
-- **`dns.BunnyDNS` (`dns/bunny_dns.go`) is implemented.** It authenticates
-  with `AccessKey: <APIKey>` and resolves which zone owns the given `name`
-  itself: `GET /dnszone?page=1&perPage=1000` lists every zone the key can
-  see, and `findZone` picks the longest `Domain` that equals or is a
-  suffix-parent of `name` (so a more specific zone wins over a coincidental
-  apex match). `CreateTXTRecord` is `PUT /dnszone/{zoneId}/records` with
-  `{"Type": 3, "Name": zoneRelativeName(name, zone.Domain), "Value": value,
-  "Ttl": 300}` (`Type: 3` = TXT) and returns the response's numeric `Id`
-  (stringified) as `recordID` — no need to encode the zone into it, since
-  `DeleteTXTRecord` re-resolves the zone from `name` the same way.
-  `DeleteTXTRecord` is `DELETE /dnszone/{zoneId}/records/{recordID}`,
-  treating a `404` as success per the interface's best-effort cleanup
-  contract. Pagination beyond 1000 zones isn't handled — fine for this
-  tool's expected account sizes, not for an account with a huge zone list.
-- `dns.Route53DNS` (`dns/route53_dns.go`) is still stubbed. Route53 has no
-  per-record ID, so its `CreateTXTRecord`'s returned `recordID` will need to
-  encode whatever `DeleteTXTRecord` needs to reconstruct the exact record
-  set for a Route53 `DELETE` change — unlike bunny.net, which hands back a
-  real ID.
-- **Credentials never live in `config.toml`.** The bunny.net account API
-  key is always read from the fixed `BUNNYNET_API_KEY` environment
-  variable (`bunnyAPIKeyEnv` const, `buildDNSProvider` in
-  `acme_provision.go`) — there is deliberately no config field to name a
-  different variable or embed the key itself. ZeroSSL's EAB credentials
-  (`loadZeroSSLEAB`, env vars `ZEROSSL_EAB_KID`/`ZEROSSL_EAB_HMAC_KEY`, the
-  latter base64url-encoded same as ZeroSSL hands it out) are likewise
-  read from the environment at the point a certificate is actually
-  requested. Route53 credentials come from the standard AWS credential
-  chain, which `dns.Route53DNS` will use once implemented; nothing
-  route53-specific is read from the environment by this package itself.
+Real end-to-end for bunny.net-backed identities; `dns.Route53DNS`
+(`dns/route53_dns.go`) is the only remaining stub. Every file below is
+documented in its own doc comments (config shape, validation rules, wire
+protocol detail, etc.) — this section is only what a reader wouldn't get
+from opening one file: the cross-cutting design decisions, and current
+testing status.
+
+- **`dns_authenticator` and `acme_providers` are deliberately independent
+  config concepts** — *how* domain control is proven vs. *which CA(s)*
+  issue the certificate. The same DNS authenticator can back identities
+  that pick different ACME providers; don't conflate them back into one
+  setting. Full schema/validation: `config.Config`'s doc comment
+  (`config/config.go`) and the `ensure*` functions in `config/loader.go`.
+- **`acme_provision.go` wires config into `acme.ObtainCertificate`**, one
+  call per identity per `acme_providers` entry — see
+  `createOrRetrieveAcmeCertificate`'s doc comment for the runtime flow,
+  caching (`acmeCAs`), and output file naming.
+- **`acme.ObtainCertificate` (`acme/issue.go`) presents every domain's
+  DNS-01 challenge before accepting/validating any of them** — not
+  one-domain-at-a-time. See its doc comment for why: a domain ordered
+  together with its wildcard needs two different TXT values at the exact
+  same record name simultaneously, which the original one-at-a-time
+  version broke (it deleted the first challenge's record before the
+  second's existed, so the second raced the first's now-stale cached
+  value). Confirmed against real Let's Encrypt staging.
+- **`acme.DirectoryClient` (`acme/directory_client.go`) is a full RFC 8555
+  client**, no longer a stub — JWS signing (`acme/jws.go`), nonce
+  handling, all seven `Client` methods; see its own and each method's
+  comments for wire-level detail. **Manually verified against real Let's
+  Encrypt staging**: `RegisterAccount` (fresh + idempotent
+  re-registration), `NewOrder`, `GetAuthorization` all confirmed live (via
+  a throwaway smoke test, not checked in). `FinalizeOrder`/
+  `DownloadCertificate` weren't live-tested — needs a real DNS-01 record
+  in a real zone — but share the same request plumbing already proven
+  correct.
+- **ACME accounts are reused, not recreated, and scoped to a
+  CA/environment, never a domain.** See `acme.LoadOrCreateAccount`'s doc
+  comment (`acme/account.go`) for the full reasoning — which is also why
+  `[acme_providers.<name>].account_path` is mandatory config with no
+  default (`config.AcmeProviderConfig`'s doc comment): guessing wrong
+  risks colliding two providers' account state.
+- ZeroSSL's External Account Binding requirement: `acme.ExternalAccountBinding`
+  (`acme/eab.go`) and `RegisterAccount`'s use of it in
+  `acme/directory_client.go`.
+- `dns.Provider` (`dns/dns.go`) carries no ACME-specific knowledge by
+  design — the `"_acme-challenge"` naming lives in `acme.DNS01Solver`
+  (`acme/solver.go`), not in `dns/`. `dns.BunnyDNS` (`dns/bunny_dns.go`)
+  is a full implementation; `dns.Route53DNS` is not.
+- Credentials never live in `config.toml` — see `acme_provision.go`'s
+  `buildDNSProvider`/`loadZeroSSLEAB` for exactly which env vars.
 
 ## Sensitive files — do not read or print contents
 

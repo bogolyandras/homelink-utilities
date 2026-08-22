@@ -1,6 +1,5 @@
-// DFS-based Topological Sort
-// capable to detect circular dependencies
-
+// Package topsort implements a DFS-based topological sort, capable of
+// detecting circular dependencies.
 package topsort
 
 import (
