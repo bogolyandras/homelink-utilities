@@ -22,6 +22,10 @@ identity's config metadata, private key, and certificate are cached in
 identity can look up an ancestor's `signed_by`/key/cert without needing the
 whole config map passed around. See `README.md` for the full data flow.
 
+`acme/` and `dns/` are a separate, not-yet-wired-in skeleton for obtaining
+certificates from an ACME server (e.g. Let's Encrypt) via DNS-01, alongside
+the local-CA issuance above — see "ACME/DNS skeleton" below.
+
 ## Conventions observed in this codebase
 
 - Errors are wrapped with `fmt.Errorf("...: %w", err)` and propagated, not
@@ -94,6 +98,93 @@ whole config map passed around. See `README.md` for the full data flow.
   up template changes — flipping `is_ca` (or anything else) in `config.toml`
   has no effect on an identity whose `.crt` already exists. Delete the
   `.crt` (the `.pem` key can stay) to force reissuance.
+
+## ACME/DNS skeleton (`acme/`, `dns/`)
+
+- Not called from `main`/`run()` yet — this is scaffolding for a future
+  DNS-01 certificate flow, not an active code path.
+- What's real: `dns.Provider` (`dns/dns.go`) — the interface, no working
+  backend; `dns.BunnyDNS` (`dns/bunny_dns.go`) — a full bunny.net DNS
+  backend (see below); `acme.KeyAuthorization`/`acme.DNS01RecordValue`
+  (`acme/keyauth.go`) — full RFC 7638/RFC 8555 §8.1/§8.4 crypto, P-256 only,
+  covered by `acme/keyauth_test.go`; `acme.DNS01Solver` (`acme/solver.go`)
+  — owns the `"_acme-challenge"` record-naming convention and calls
+  `dns.Provider` with the assembled name; `acme.LoadOrCreateAccount`
+  (`acme/account.go`) — persists the ACME account key + account URL
+  through `storage.Storage`, covered by `acme/account_test.go`;
+  `acme.ObtainCertificate` (`acme/issue.go`) — the full
+  order/authorize/finalize/download sequence, written against the `Client`
+  and `dns.Provider` interfaces so it needs no changes once real
+  implementations exist.
+- What's stubbed (returns `fmt.Errorf("not implemented yet")`, following
+  the same pattern as `storage/s3_storage.go`/`storage/bunny_storage.go`):
+  `dns.Route53DNS` (`dns/route53_dns.go`) and `acme.DirectoryClient`
+  (`acme/directory_client.go`), the real RFC 8555 HTTPS client — including
+  its `RegisterAccount` method, which `LoadOrCreateAccount` calls.
+- **ACME accounts are not recreated per run.** `Account` (`acme/acme.go`)
+  carries both `PrivateKey` and `URL` (the server's `kid` for that account).
+  `LoadOrCreateAccount` loads both from `<keyPath>.pem` /
+  `<keyPath>.account_url` if present; only a first-ever run (or one missing
+  the url file, e.g. an interrupted prior run) generates a key and/or calls
+  `Client.RegisterAccount`. RFC 8555 §7.3.1 makes `RegisterAccount` safe to
+  call again for an already-known key (the server returns the existing
+  account rather than erroring or duplicating it), so this persistence is
+  purely to avoid an unnecessary network round-trip per run, not to avoid
+  an error. Always pass `LoadOrCreateAccount`'s result into
+  `ObtainCertificate` — never a freshly-generated `*Account`.
+- **One account per CA/environment, not one per certificate or domain.** An
+  ACME account has no relationship to any particular domain — the same
+  `*Account` should be reused for every `ObtainCertificate` call against a
+  given `Client`, regardless of how many different domains those calls
+  cover. What an account *is* scoped to is the CA/environment: Let's
+  Encrypt production, Let's Encrypt staging, and ZeroSSL each need their
+  own registration (even reusing the same key across them would just
+  register three independent accounts), hence `LoadOrCreateAccount` being
+  keyed by `keyPath` rather than by domain. Use
+  `LetsEncryptProductionAccountPath`/`LetsEncryptStagingAccountPath`/
+  `ZeroSSLAccountPath` (`acme/acme.go`) for those, rather than inventing a
+  path per call site — don't key one by domain name.
+- **ZeroSSL needs External Account Binding (EAB); Let's Encrypt doesn't.**
+  `acme.ExternalAccountBinding` (`acme/eab.go`) is `{KeyID string, HMACKey
+  []byte}`, fetched from ZeroSSL's dashboard or
+  `POST https://api.zerossl.com/acme/eab-credentials` (fields `eab_kid`/
+  `eab_hmac_key` — HMACKey needs base64url-decoding first, ZeroSSL returns
+  it encoded). It lives on `DirectoryClient.ExternalAccountBinding`
+  (`acme/directory_client.go`), not on `Account` or `Client`'s interface
+  signature, since it's a per-CA registration detail like `DirectoryURL`,
+  not per-account state. `RegisterAccount`'s TODO covers where it's meant
+  to be woven into the newAccount JWS (RFC 8555 §7.3.4) once implemented —
+  leave it nil for Let's Encrypt, which errors if sent one unsolicited.
+- **`dns.Provider` carries no ACME-specific knowledge.** Its two methods
+  (`CreateTXTRecord`/`DeleteTXTRecord`) take a fully-qualified record
+  `name` (e.g. `"_acme-challenge.sub.example.com"`), not a bare domain —
+  implementations resolve which zone owns `name` and construct whatever
+  zone-relative name their API wants, nothing more. The `"_acme-challenge"`
+  label (RFC 8555 §8.4) and the wildcard `*.` stripping both live in
+  `acme.DNS01Solver` (`acme/solver.go`, `challengeRecordName`) — the only
+  caller of `dns.Provider` — not in `dns/`. This keeps `dns/` a generic
+  "publish/remove a TXT record at this name" abstraction that `acme/`
+  happens to be the sole consumer of, rather than baking ACME's naming
+  convention into every provider implementation.
+- **`dns.BunnyDNS` (`dns/bunny_dns.go`) is implemented.** It authenticates
+  with `AccessKey: <APIKey>` and resolves which zone owns the given `name`
+  itself: `GET /dnszone?page=1&perPage=1000` lists every zone the key can
+  see, and `findZone` picks the longest `Domain` that equals or is a
+  suffix-parent of `name` (so a more specific zone wins over a coincidental
+  apex match). `CreateTXTRecord` is `PUT /dnszone/{zoneId}/records` with
+  `{"Type": 3, "Name": zoneRelativeName(name, zone.Domain), "Value": value,
+  "Ttl": 300}` (`Type: 3` = TXT) and returns the response's numeric `Id`
+  (stringified) as `recordID` — no need to encode the zone into it, since
+  `DeleteTXTRecord` re-resolves the zone from `name` the same way.
+  `DeleteTXTRecord` is `DELETE /dnszone/{zoneId}/records/{recordID}`,
+  treating a `404` as success per the interface's best-effort cleanup
+  contract. Pagination beyond 1000 zones isn't handled — fine for this
+  tool's expected account sizes, not for an account with a huge zone list.
+- `dns.Route53DNS` (`dns/route53_dns.go`) is still stubbed. Route53 has no
+  per-record ID, so its `CreateTXTRecord`'s returned `recordID` will need to
+  encode whatever `DeleteTXTRecord` needs to reconstruct the exact record
+  set for a Route53 `DELETE` change — unlike bunny.net, which hands back a
+  real ID.
 
 ## Sensitive files — do not read or print contents
 

@@ -51,6 +51,63 @@ output to disk.
    `S3Storage` and `BunnyStorage` are stubs (`storage/s3_storage.go`,
    `storage/bunny_storage.go`) that return "not implemented yet".
 
+## ACME DNS-01 (skeleton — not yet wired into `main`)
+
+`acme/` and `dns/` lay out how this tool will obtain publicly-trusted
+certificates from an ACME server (Let's Encrypt, ZeroSSL) via DNS-01
+validation, alongside the local CA issuance above. Neither package is
+called from `run()` yet — see `AGENTS.md` for exactly what's real versus
+stubbed.
+
+- `dns.Provider` (`dns/dns.go`) is a generic abstraction for
+  publishing/removing a TXT record at a given fully-qualified name —
+  `CreateTXTRecord`, `DeleteTXTRecord`. It carries no ACME-specific
+  knowledge of its own; `BunnyDNS` (`dns/bunny_dns.go`) is a full bunny.net
+  implementation — it resolves which DNS zone owns the given name itself
+  (by suffix match against `GET /dnszone`) and creates/deletes the TXT
+  record through bunny.net's DNS API. `Route53DNS` (AWS) is still a stub,
+  mirroring `storage/`'s provider-stub pattern.
+- `acme.KeyAuthorization`/`acme.DNS01RecordValue` (`acme/keyauth.go`) are
+  fully implemented: they compute the RFC 7638 JWK thumbprint of a P-256
+  account key and derive the TXT record value from a challenge token, per
+  RFC 8555 §8.1/§8.4.
+- `acme.DNS01Solver` (`acme/solver.go`) owns the `"_acme-challenge"`
+  record-naming convention (RFC 8555 §8.4) — including stripping a
+  wildcard `*.` prefix so an apex domain and its wildcard order share one
+  record — and drives a `dns.Provider` through presenting and cleaning up
+  that TXT record for one domain.
+- `acme.Client` (`acme/acme.go`) is the ACME server abstraction
+  (RegisterAccount/NewOrder/GetAuthorization/AcceptChallenge/
+  WaitAuthorizationValid/FinalizeOrder/DownloadCertificate);
+  `acme.DirectoryClient` (`acme/directory_client.go`) — the real RFC 8555
+  HTTPS implementation — is a stub.
+- **One ACME account per CA/environment, reused across every domain — not
+  one per certificate.** An ACME account isn't scoped to a domain; the same
+  account can order certificates for any number of unrelated domains, so
+  `acme.LoadOrCreateAccount` (`acme/account.go`, fully implemented) is keyed
+  by CA/environment, not by domain. It loads a persisted account key +
+  account URL from `storage.Storage` (`<keyPath>.pem` /
+  `<keyPath>.account_url`), or generates a key and calls
+  `Client.RegisterAccount` only the first time, then persists the URL it
+  gets back — the same load-or-generate shape `provision.go` uses for
+  identity keys. `LetsEncryptProductionAccountPath`,
+  `LetsEncryptStagingAccountPath`, and `ZeroSSLAccountPath` (`acme/acme.go`)
+  are the conventional `keyPath` for each supported CA, since an account
+  *is* scoped to one CA/environment (they don't share accounts even for the
+  same key).
+- **ZeroSSL** speaks the same ACME protocol as Let's Encrypt but requires
+  External Account Binding (EAB) at registration — a key ID + HMAC key from
+  the ZeroSSL dashboard/API, proving you also own a ZeroSSL account.
+  `acme.ExternalAccountBinding` (`acme/eab.go`) holds those credentials;
+  set it on `DirectoryClient.ExternalAccountBinding` (nil for Let's
+  Encrypt, which rejects the field if sent) and its `RegisterAccount` stub
+  includes it per RFC 8555 §7.3.4.
+- `acme.ObtainCertificate` (`acme/issue.go`) is the fully-written
+  orchestration of a whole order end-to-end against `Client` and
+  `DNS01Solver`, taking the `*Account` `LoadOrCreateAccount` returns. It
+  works as soon as a real `Client` and `dns.Provider` exist — nothing in it
+  is provider-specific.
+
 ## Configuration
 
 ```toml
@@ -152,7 +209,8 @@ subjects processed.
 | `crypto/`       | ECDSA key generation/parsing, certificate creation/parsing (PEM) |
 | `storage/`      | `Storage` interface + filesystem (working), S3 and Bunny (stub) backends |
 | `topsort/`      | Generic DFS-based topological sort with cycle/missing-dependency detection |
-| `dns/`          | `Storage` interface stub for DNS record management (unused by `main`) |
+| `dns/`          | `Provider` interface for publishing/removing a TXT record at a name (no ACME knowledge of its own); Bunny backend (working), Route53 backend (stub) |
+| `acme/`         | ACME DNS-01 certificate issuance: order/challenge orchestration is implemented against `Client`/`dns.Provider`; the real ACME HTTP client is a stub (unused by `main`) |
 
 ## Security note
 
