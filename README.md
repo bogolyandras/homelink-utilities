@@ -2,72 +2,45 @@
 
 [![Test](https://github.com/bogolyandras/homelink-utilities/actions/workflows/test.yml/badge.svg)](https://github.com/bogolyandras/homelink-utilities/actions/workflows/test.yml)
 
-A small Go CLI that generates ECDSA (P-256) private keys and X.509 certificates
-for a set of named "identities" described in `config.toml`, writing the PEM
-output to disk.
+A small Go CLI that manages the keys and certificates for your home network
+from a single `config.toml`:
 
-## How it works
+- **Local CA chains** — generate ECDSA (P-256) private keys and X.509
+  certificates for named "identities": self-signed roots, intermediate CAs,
+  and leaf certificates, each signed by the identity you point it at.
+- **Public certificates via ACME** — obtain publicly trusted certificates
+  from Let's Encrypt or ZeroSSL using DNS-01 validation (bunny.net DNS
+  supported; Route53 is not implemented yet).
 
-1. `config.toml` declares one or more **identities** — each with a common
-   name, optional subject alternative names, an output path, an optional
-   `signed_by` reference to another identity (its intended issuer), and an
-   `is_ca` flag.
-2. Identities are topologically sorted (`topsort/`) by their `signed_by`
-   relationships, so an issuer is always processed before anything it signs.
-   A cycle or a reference to an unknown identity is reported as an error
-   instead of crashing.
-3. For each identity, in order:
-   - If `<output_dir>.pem` already exists, the existing private key is
-     loaded; otherwise a new P-256 ECDSA key is generated and saved.
-   - If `<output_dir>.crt` already exists, the existing certificate is
-     loaded; otherwise a new certificate is created and saved — signed by
-     its `signed_by` identity's key/certificate, or self-signed if it has
-     none. Its Subject CommonName and DNS SANs come from `common_name`/
-     `subject_alternative_names` (with `common_name` also added to the SAN
-     list if not already present there, since TLS clients validate hostnames
-     against SANs, not the Subject CN). The rest of its Subject —
-     Organization, OrganizationalUnit, Country, Province, Locality,
-     StreetAddress, PostalCode, SerialNumber — comes from the
-     `[subjects.<name>]` entry named by `subject_reference` (or `default` if
-     that's empty). If `is_ca` is true it gets
-     `BasicConstraints CA:TRUE` and CertSign/CRLSign key usage; otherwise it
-     gets ordinary leaf key usage and `ExtKeyUsage: ServerAuth`. `is_ca` is
-     independent of `signed_by` — an intermediate CA has both set. IP SANs
-     come from `ip_addresses`; validity length from `validity_days`
-     (default 365); Extended Key Usage from `extended_key_usages` (default
-     `["server_auth"]` for a non-CA identity, none for a CA); and, for a CA
-     identity only, `max_path_len` constrains how many further intermediate
-     CAs may sit beneath it.
-   - Identities with a `signed_by` also get `<output_dir>.chain.crt` and
-     `<output_dir>.fullchain.crt`, (re)built every run from the identity's
-     ancestor chain (`chain` = ancestors, `fullchain` = leaf + ancestors).
-     Following the certbot convention, the self-signed root at the top of
-     the chain is excluded from both files — it's expected to be trusted
-     separately, not shipped alongside the chain. A leaf signed directly by
-     a root therefore gets an empty `chain.crt` and a `fullchain.crt`
-     identical to its `cert.crt`.
-   - A self-signed root (no `signed_by`) has no issuer and thus no chain:
-     it gets `<output_dir>.crt` only — no `.chain.crt`/`.fullchain.crt`.
-4. Keys and certificates are read/written through a `storage.Storage`
-   interface (`storage/`). Only the filesystem backend is implemented;
-   `S3Storage` and `BunnyStorage` are stubs (`storage/s3_storage.go`,
-   `storage/bunny_storage.go`) that return "not implemented yet".
+Everything is written to disk as PEM files.
 
-## ACME DNS-01
+## Quick start
 
-`acme/` and `dns/` obtain publicly-trusted certificates from an ACME server
-(Let's Encrypt, ZeroSSL) via DNS-01 validation, alongside — not instead of
-— the local CA issuance above, called from `run()` (`acme_provision.go`)
-for any identity that sets `dns_authenticator` (see "ACME configuration"
-below). **Works end-to-end for bunny.net-backed identities**, manually
-verified against the real Let's Encrypt staging server; `dns.Route53DNS`
-is still a stub. Implementation detail lives in each file's own doc
-comments — `dns.Provider` (`dns/dns.go`), `acme.Client`/
-`acme.DirectoryClient` (`acme/acme.go`, `acme/directory_client.go`),
-`acme.DNS01Solver` (`acme/solver.go`), `acme.ObtainCertificate`
-(`acme/issue.go`), `acme.LoadOrCreateAccount` (`acme/account.go`) — see
-`AGENTS.md` for the cross-cutting design decisions and current testing
-status.
+```sh
+go run .
+```
+
+The tool reads `config.toml` from the current directory, processes every
+identity (issuers before the identities they sign), and prints a summary.
+Existing keys and certificates are reused, not regenerated.
+
+## Output files
+
+For an identity with `output_dir = "certs/site"`:
+
+| File                      | Contents                                              |
+|---------------------------|-------------------------------------------------------|
+| `certs/site.pem`          | Private key                                           |
+| `certs/site.crt`          | Certificate                                           |
+| `certs/site.chain.crt`    | Issuing chain (identities with `signed_by` only)      |
+| `certs/site.fullchain.crt`| Certificate + chain (identities with `signed_by` only)|
+
+Following the certbot convention, the self-signed root is left out of the
+chain files — distribute it to clients separately. A self-signed root gets
+only `.pem` and `.crt`.
+
+To reissue a certificate (for example after changing `is_ca` or the
+validity), delete its `.crt` and run again. The `.pem` key can stay.
 
 ## Configuration
 
@@ -76,34 +49,21 @@ status.
 organization        = "Homelink"
 organizational_unit = "Engineering"
 country             = "HU"
-province            = "Budapest"
-locality            = "Budapest"
-street_address      = "Main Street 1"
-postal_code         = "1011"
-serial_number       = "SN-001"
-
-[subjects.dashboard-team]
-organization        = "Homelink"
-organizational_unit = "Dashboard Team"
-country             = "HU"
 
 [identities.ca]
-common_name               = "homelink.local"
-subject_alternative_names = ["www.homelink.local", "api.homelink.local"]
-output_dir                = "certs/homelink"
-is_ca                     = true
-validity_days             = 3650
-max_path_len              = 1
+common_name   = "homelink.local"
+output_dir    = "certs/homelink"
+is_ca         = true
+validity_days = 3650
+max_path_len  = 1
 
-[identities.middle]
+[identities.dashboard]
 common_name               = "dashboard.homelink.local"
-subject_alternative_names = []
+subject_alternative_names = ["www.homelink.local"]
 ip_addresses              = ["192.168.1.10"]
 output_dir                = "certs/dashboard"
 signed_by                 = "ca"
-is_ca                     = true
 extended_key_usages       = ["server_auth", "client_auth"]
-subject_reference         = "dashboard-team"
 
 [dns_authenticators.bunny-main]
 type   = "bunny"
@@ -112,156 +72,125 @@ domain = "example.com"
 [acme_providers.letsencrypt_staging]
 account_path = "acme/letsencrypt-staging-account"
 
-[acme_providers.zerossl]
-account_path = "acme/zerossl-account"
-
 [identities.public-site]
 common_name       = "app.example.com"
 output_dir        = "certs/public-site"
 dns_authenticator = "bunny-main"
-acme_providers    = ["letsencrypt_staging", "zerossl"]
+acme_providers    = ["letsencrypt_staging"]
 ```
 
-- `[subjects.<name>]` — reusable Subject metadata, mapping onto
-  `crypto/x509/pkix.Name`: `organization`, `organizational_unit`, `country`,
-  `province`, `locality`, `street_address`, `postal_code`, `serial_number`
-  (the pkix.Name "serialNumber" DN attribute — not the certificate's own
-  serial number, which is randomly generated per certificate). Every field
-  is optional and, if empty, is simply omitted from the certificate's
-  Subject. Which entry an identity uses is selected by its
-  `subject_reference` (see below); identities that don't set one use
-  `default`.
-- `[identities.<key>]` — one certificate/key pair to produce.
-  - `common_name` — certificate Subject CommonName; also added to the SAN
-    list automatically if not already present in
-    `subject_alternative_names`.
-  - `subject_alternative_names` — certificate DNS SANs.
-  - `ip_addresses` — certificate IP SANs. Each entry must parse as an IP
-    address (e.g. `"192.168.1.10"`).
-  - `validity_days` — how many days the certificate is valid for, starting
-    from generation time. Defaults to `365`.
-  - `extended_key_usages` — Extended Key Usage list by name: `server_auth`,
-    `client_auth`, `code_signing`, `email_protection`, `time_stamping`,
-    `ocsp_signing`. Defaults to `["server_auth"]` for a non-CA identity;
-    defaults to none (unrestricted) for a CA identity. An unrecognized name
-    is a config error.
-  - `max_path_len` — CA-only: constrains how many intermediate CAs may
-    appear below this one in the chain. Omit for unconstrained (the normal
-    case); `0` means this CA may only sign leaf/end-entity certificates, not
-    further CAs. No effect on a non-CA identity.
-  - `output_dir` — path (without extension) for the `.pem` key and the
-    `.crt` / `.chain.crt` / `.fullchain.crt` certificate files, relative to
-    the working directory.
-  - `signed_by` — optional identity key of the issuer that signs this
-    identity's certificate. Also determines generation order: an issuer is
-    always processed before anything it signs. Omit it to make the identity
-    a self-signed root.
-  - `is_ca` — whether this certificate is itself a CA (`BasicConstraints
-    CA:TRUE`, CertSign/CRLSign key usage) as opposed to a leaf/end-entity
-    certificate (ordinary key usage, `ExtKeyUsage: ServerAuth`). Independent
-    of `signed_by`: a root is `is_ca = true` with no `signed_by`; an
-    intermediate CA is `is_ca = true` *and* has a `signed_by`. Defaults to
-    `false`.
-  - `subject_reference` — which `[subjects.<name>]` entry this identity's
-    certificate takes its Organization/Country/etc. from. Omit it to use
-    `default`. If set, the named entry must exist — an unknown reference is
-    a config error at load time (unlike a missing `default`, which is
-    silently tolerated as an empty Subject beyond CommonName).
-  - `dns_authenticator` — which `[dns_authenticators.<name>]` entry (see
-    below) this identity should use to prove domain control for one or
-    more additional, publicly-trusted ACME certificates. Omit it (the
-    default) to skip ACME entirely for this identity — it's independent of
-    `signed_by`, so an identity can have both a locally-signed certificate
-    and separate ACME one(s).
-  - `acme_providers` — which ACME certificate authorities to request
-    certificates from: a list, each entry `"letsencrypt"`,
-    `"letsencrypt_staging"`, or `"zerossl"`, no duplicates, each with a
-    matching `[acme_providers.<name>]` entry (see below) — a name without
-    one is a config error. **Required** (non-empty) whenever
-    `dns_authenticator` is set — there's no default CA, a config must say
-    explicitly which one(s) it wants (see "ACME configuration" below for
-    why). One certificate is requested and written per entry (see
-    `output_dir` above), so an identity can hold both a
-    `letsencrypt` and a `zerossl` certificate side by side.
-- `[dns_authenticators.<name>]` — reusable config for one way to prove
-  domain control for ACME DNS-01, referenced by `dns_authenticator` above.
-  This is a separate concept from `acme_providers`: it says *how you
-  authenticate to publish the challenge record*, not *who issues the
-  certificate* — the same DNS authenticator can back identities that pick
-  different (or multiple) ACME providers.
-  - `type` — `"bunny"` or `"route53"`.
-  - `domain` — the DNS zone (or subdomain) this authenticator is authorized
-    to manage records under. Every identity referencing it must have a
-    `common_name`/SAN within `domain` — checked at config load time.
-  - `route53_hosted_zone_id` — `type = "route53"` only: the AWS Route53
-    hosted zone ID that owns `domain`. AWS credentials come from the
-    standard AWS environment/credential chain, not from this file.
-    `type = "bunny"` needs nothing else here — see "ACME configuration"
-    below for where its credential comes from.
-- `[acme_providers.<name>]` — configures one ACME certificate authority,
-  referenced by `acme_providers` above. `<name>` must be one of
-  `"letsencrypt"`, `"letsencrypt_staging"`, `"zerossl"`.
-  - `account_path` — base path (no extension), relative to the working
-    directory, where this CA's registered account is persisted:
-    `<account_path>.pem` (the account private key) and
-    `<account_path>.account_url`. **Required** — there is no built-in
-    default. This matters because an ACME account, once registered, is
-    meant to be reused indefinitely (see "ACME configuration" below); an
-    unconfigured or wrong path risks registering a fresh account every run,
-    or two providers silently colliding on the same files.
+### `[subjects.<name>]`
 
-### ACME configuration
+Reusable certificate Subject details. All fields are optional:
+`organization`, `organizational_unit`, `country`, `province`, `locality`,
+`street_address`, `postal_code`, `serial_number`. Identities use the
+`default` entry unless they set `subject_reference`.
 
-Each of an identity's ACME certificates is requested from one CA in
-`acme_providers`, using the DNS authenticator `dns_authenticator` names to
-prove domain control — the two are independent choices (see above).
-Credentials never live in `config.toml`:
+### `[identities.<name>]`
 
-- **bunny.net**: the account API key always comes from the
-  `BUNNYNET_API_KEY` environment variable — there's no config field for it,
-  intentionally; `config.toml` is plausibly version-controlled.
-- **Route53**: credentials come from the standard AWS credential chain
-  (environment variables, shared config file, instance role, etc.) —
-  nothing Route53-specific needs to be set beyond `route53_hosted_zone_id`.
-- **ZeroSSL** additionally needs External Account Binding credentials for
-  registration: environment variables `ZEROSSL_EAB_KID` and
-  `ZEROSSL_EAB_HMAC_KEY` (the latter base64url-encoded, as ZeroSSL's
-  dashboard/API hands it out).
+| Field                       | Description |
+|-----------------------------|-------------|
+| `common_name`               | Subject CommonName. Also added to the SANs automatically. |
+| `subject_alternative_names` | DNS SANs. |
+| `ip_addresses`              | IP SANs (must be valid IP addresses). |
+| `output_dir`                | Path without extension for the output files, relative to the working directory. |
+| `signed_by`                 | Name of the issuing identity. Omit for a self-signed root. |
+| `is_ca`                     | Make this a CA certificate. Independent of `signed_by`; an intermediate CA sets both. Default `false`. |
+| `max_path_len`              | CA only: how many further intermediate CAs may sit below it. Omit for unlimited; `0` allows leaf certificates only. |
+| `validity_days`             | Validity period in days. Default `365`. |
+| `extended_key_usages`       | Any of `server_auth`, `client_auth`, `code_signing`, `email_protection`, `time_stamping`, `ocsp_signing`. Default `["server_auth"]` for non-CA identities, unrestricted for CAs. |
+| `subject_reference`         | Which `[subjects.<name>]` entry to use. Must exist if set. |
+| `dns_authenticator`         | Enables ACME for this identity, using this `[dns_authenticators.<name>]` entry. |
+| `acme_providers`            | CAs to request certificates from: `letsencrypt`, `letsencrypt_staging`, `zerossl`. Required when `dns_authenticator` is set; each needs an `[acme_providers.<name>]` entry. One certificate is issued per provider. |
 
-`acme_providers` has no default — you always list explicitly which CA(s)
-you want. Consider `"letsencrypt_staging"` while proving out a new
-`dns_authenticator`: staging has much higher rate limits (Let's Encrypt
-production allows only 5 duplicate certificates and 50 certificates per
-registered domain per week — easy to burn through while still debugging),
-so mistakes there cost nothing. The tradeoff is that staging certificates
-chain up to a root browsers and OSes don't trust, so they're only good for
-confirming the DNS-01 flow works end-to-end — not for actual use. Once an
-identity's staging certificate issues successfully, add
-`"letsencrypt"` to its `acme_providers` deliberately (dropping
-`"letsencrypt_staging"` once you no longer need both).
+### `[dns_authenticators.<name>]`
 
-## Usage
+How to prove domain control for DNS-01. This is separate from *which CA*
+issues the certificate, so one authenticator can serve identities that use
+different providers.
+
+- `type` — `"bunny"` or `"route53"`.
+- `domain` — the DNS zone this authenticator may manage. Every identity that
+  uses it must have a name within this domain.
+- `route53_hosted_zone_id` — Route53 only.
+
+### `[acme_providers.<name>]`
+
+`<name>` is `letsencrypt`, `letsencrypt_staging` or `zerossl`.
+
+- `account_path` — **required**. Base path (no extension) where the CA
+  account is saved (`<account_path>.pem` and `<account_path>.account_url`).
+  The account is reused on every run, so give each provider its own path.
+
+## Credentials
+
+Credentials are never stored in `config.toml`; they come from the
+environment:
+
+| Variable                                     | Used for |
+|----------------------------------------------|----------|
+| `BUNNYNET_API_KEY`                           | bunny.net DNS |
+| `ZEROSSL_EAB_KID`, `ZEROSSL_EAB_HMAC_KEY`    | ZeroSSL account registration (HMAC key base64url-encoded, as ZeroSSL provides it) |
+| Standard AWS credential chain                | Route53 (once implemented) |
+
+### Launching with SOPS
+
+Rather than keeping a plaintext env file next to the project, keep the
+variables in a [SOPS](https://github.com/getsops/sops)-encrypted dotenv file
+outside the repo and let `sops exec-env` decrypt them into the environment of
+a single process. Nothing is written to disk in plaintext.
+
+Create the encrypted file once (an editor opens; enter plain `KEY=value`
+lines, and SOPS encrypts them on save):
 
 ```sh
-go run .
+sops "$HOME/.secrets/homelink.enc.env"
 ```
 
-Reads `config.toml` from the current directory, generates/loads keys and
-certificates for every identity, and prints a summary of identities and
-subjects processed.
+```dotenv
+BUNNYNET_API_KEY=...
+ZEROSSL_EAB_KID=...
+ZEROSSL_EAB_HMAC_KEY=...
+```
 
-## Project layout
+Then run the tool through it:
 
-| Package         | Purpose                                                        |
-|-----------------|------------------------------------------------------------------|
-| `config/`       | TOML config schema (`Config`, `IdentitiesConfig`, `SubjectConfig`) plus loading/validation (`ReadConfig`, `LoadConfig`, `ResolveSubject`) |
-| `crypto/`       | ECDSA key generation/parsing, certificate creation/parsing (PEM) |
-| `storage/`      | `Storage` interface + filesystem (working), S3 and Bunny (stub) backends |
-| `topsort/`      | Generic DFS-based topological sort with cycle/missing-dependency detection |
-| `dns/`          | `Provider` interface for publishing/removing a TXT record at a name (no ACME knowledge of its own); Bunny backend (working), Route53 backend (stub) |
-| `acme/`         | ACME DNS-01 certificate issuance: order/challenge orchestration and the real RFC 8555 HTTP client (`DirectoryClient`), wired into `main` for bunny.net-backed identities |
+```sh
+sops exec-env "$HOME/.secrets/homelink.enc.env" "go run ."
+```
+
+On Windows PowerShell:
+
+```powershell
+sops exec-env "$HOME\.secrets\homelink.enc.env" "go run ."
+```
+
+The variables exist only for that `go run .` process and its children. The
+same pattern works for a built binary (`... "./homelink-utilities"`). SOPS
+needs a key configured (e.g. age via `SOPS_AGE_KEY_FILE`, or a `.sops.yaml`
+creation rule) — see the SOPS docs.
+
+## Tips for ACME
+
+There is no default CA — you list the ones you want. While setting up a new
+`dns_authenticator`, start with `letsencrypt_staging`: its rate limits are
+far higher than production's (which allows only 5 duplicate certificates
+per week). Staging certificates aren't trusted by browsers, so they only
+prove the DNS-01 flow works. Once it does, add `letsencrypt` to
+`acme_providers`.
+
+## Development
+
+```sh
+go build ./...
+go test ./...
+go vet ./...
+gofmt -l .
+```
+
+See `AGENTS.md` for architecture and implementation notes.
 
 ## Security note
 
-`certs/` holds generated private keys and certificates for local/dev use.
-It's excluded from git via `.gitignore` — don't commit real key material.
+`certs/` holds generated private keys and certificates. It's excluded from
+git via `.gitignore` — don't commit real key material.

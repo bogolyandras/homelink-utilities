@@ -29,6 +29,32 @@ above — wired into `run()` (`acme_provision.go`) for any identity that sets
 `dns.Route53DNS` is still a stub. See "ACME/DNS certificates" below for
 what's real, what's tested, and how.
 
+## Package layout
+
+| Package   | Purpose |
+|-----------|---------|
+| `config/` | TOML schema (`Config`, `IdentitiesConfig`, `SubjectConfig`) plus loading/validation (`ReadConfig`, `LoadConfig`, `ResolveSubject`) |
+| `crypto/` | ECDSA key generation/parsing, certificate creation/parsing (PEM) |
+| `storage/` | `Storage` interface + filesystem backend (working); `S3Storage` and `BunnyStorage` (`storage/s3_storage.go`, `storage/bunny_storage.go`) are stubs returning "not implemented yet" |
+| `topsort/` | Generic DFS topological sort with cycle/missing-dependency detection — a cycle or a `signed_by` naming an unknown identity is returned as an error, not a panic |
+| `dns/` | `Provider` interface for publishing/removing a TXT record (no ACME knowledge); Bunny backend working, Route53 stub |
+| `acme/` | ACME DNS-01 issuance: order/challenge orchestration and the RFC 8555 client (`DirectoryClient`) |
+
+## Per-identity flow (`run.go`)
+
+For each identity in topological order (issuers first):
+
+1. Load `<output_dir>.pem` if it exists, else generate a P-256 key and save it.
+2. Load `<output_dir>.crt` if it exists, else create and save a certificate,
+   signed by the `signed_by` identity's key/cert or self-signed if none.
+3. If `signed_by` is set, (re)build `.chain.crt` and `.fullchain.crt` every
+   run from the ancestor chain (`chain` = ancestors, `fullchain` = leaf +
+   ancestors), excluding the self-signed root.
+4. If `dns_authenticator` is set, run the ACME flow
+   (`acme_provision.go`) once per `acme_providers` entry.
+
+Keys and certificates go through the `storage.Storage` interface.
+
 ## Conventions observed in this codebase
 
 - Errors are wrapped with `fmt.Errorf("...: %w", err)` and propagated, not
@@ -183,9 +209,12 @@ testing status.
   `.pem`/`.crt`/`.key` file under it as a secret: don't read, cat, log, or
   paste its contents. Project settings (`.claude/settings.json`) deny the
   Read/Grep tools on this path, but that doesn't cover shell commands.
-- `secrets.env` (if present) holds environment variables like
-  `BUNNYNET_API_KEY`/`ZEROSSL_EAB_KID`/`ZEROSSL_EAB_HMAC_KEY` — never read,
-  print, or edit it. `.claude/settings.json` denies Read/Grep/Edit/Write on
-  it, but that doesn't cover shell commands (`cat secrets.env`, etc.).
+- Secrets (`BUNNYNET_API_KEY`/`ZEROSSL_EAB_KID`/`ZEROSSL_EAB_HMAC_KEY`) are
+  injected as environment variables by the user via `sops exec-env` (see
+  `README.md`, "Credentials"); they live in a SOPS-encrypted file outside
+  the repo. Never decrypt, print, or echo them. A legacy `secrets.env` may
+  still exist locally — never read, print, or edit it.
+  `.claude/settings.json` denies Read/Grep/Edit/Write on it, but that
+  doesn't cover shell commands (`cat secrets.env`, etc.).
 - `config.toml` may contain environment-specific values; check before
   sharing or committing.
